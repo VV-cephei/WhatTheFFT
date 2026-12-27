@@ -1,5 +1,6 @@
 #include "../kernel.hpp"
 #include <algorithm>
+#include <array>
 #include <immintrin.h>
 #include <vector>
 
@@ -15,6 +16,7 @@ template <> struct Ops<float> {
   static constexpr int lanes = 4;
   static V load(const float *p) { return _mm256_loadu_ps(p); }
   static void store(float *p, V v) { _mm256_storeu_ps(p, v); }
+  static V madd(V a, V b, V c) { return _mm256_fmadd_ps(a, b, c); }
   static V splat(float x) { return _mm256_set1_ps(x); }
   static V flip(V x) { return _mm256_permute_ps(x, 0xb1); }
   static V mirror(V x) {
@@ -48,6 +50,7 @@ template <> struct Ops<double> {
   static constexpr int lanes = 2;
   static V load(const double *p) { return _mm256_loadu_pd(p); }
   static void store(double *p, V v) { _mm256_storeu_pd(p, v); }
+  static V madd(V a, V b, V c) { return _mm256_fmadd_pd(a, b, c); }
   static V splat(double x) { return _mm256_set1_pd(x); }
   static V flip(V x) { return _mm256_permute_pd(x, 5); }
   static V mirror(V x) {
@@ -98,6 +101,37 @@ template <class T> class Interleaved final : public Kernel<T> {
   std::vector<T> tmp;
   std::vector<Pass> passes;
 
+  // Larger odd radices use one cosine/sine table per plan. Pair mirror
+  // inputs once and share both accumulators between opposite frequencies.
+  std::array<Pair<T>, 9> roots9;
+  std::array<Pair<T>, 11> roots11;
+  std::array<Pair<T>, 13> roots13;
+  template <size_t R> void prepare(std::array<Pair<T>, R> &table) {
+    if (n % R == 0)
+      for (size_t j = 0; j < R; ++j)
+        table[j] = Pair<T>::root(sign * int(j), int(R));
+  }
+  template <size_t R>
+  inline void odd(V *z, const std::array<Pair<T>, R> &table) const {
+    constexpr int h = R / 2;
+    V sums[h], diffs[h], dc = z[0];
+    for (int k = 0; k < h; ++k) {
+      sums[k] = z[k + 1] + z[R - 1 - k];
+      diffs[k] = O::imaginary(z[k + 1] - z[R - 1 - k], 1);
+      dc += sums[k];
+    }
+    for (int j = 1; j <= h; ++j) {
+      V a = z[0], b = O::splat(0);
+      for (int k = 0; k < h; k++) {
+        auto root = table[j * (1 + k) % R];
+        a = O::madd(sums[k], O::splat(root.r), a);
+        b = O::madd(diffs[k], O::splat(root.i), b);
+      }
+      z[j] = a + b;
+      z[R - j] = a - b;
+    }
+    z[0] = dc;
+  }
   template <int R> inline void butterfly(V *z) const {
     if constexpr (R == 2) {
       V a = z[0];
@@ -159,7 +193,12 @@ template <class T> class Interleaved final : public Kernel<T> {
         z[7 - j] = a - b;
       }
       z[0] += sums[0] + sums[1] + sums[2];
-    }
+    } else if constexpr (R == 9)
+      odd(z, roots9);
+    else if constexpr (R == 11)
+      odd(z, roots11);
+    else if constexpr (R == 13)
+      odd(z, roots13);
   }
 
   void start4(const T *x, T *dest) const {
@@ -239,15 +278,22 @@ template <class T> class Interleaved final : public Kernel<T> {
       return stage<5, Scale, Tail>(p, src, dst);
     case 7:
       return stage<7, Scale, Tail>(p, src, dst);
+    case 11:
+      return stage<11, Scale, Tail>(p, src, dst);
+    case 13:
+      return stage<13, Scale, Tail>(p, src, dst);
     }
   }
 
 public:
-  Interleaved(int n, int sign, T scale)
-      : n(n), sign(sign), scale(scale), tmp(4 * n) {
-    first = n % 4 == 0 ? 4 : n % 5 == 0 ? 5 : 7;
+  Interleaved(int n, int sign, T scale, int first)
+      : n(n), sign(sign), first(first), scale(scale), tmp(4 * n) {
+    if (first == 9)
+      prepare(roots9);
+    prepare(roots11);
+    prepare(roots13);
     int width = first;
-    for (int r : {4, 3, 5, 7, 2}) {
+    for (int r : {4, 3, 5, 7, 11, 13, 2}) {
       while ((n / width) % r == 0) {
         passes.emplace_back(width, r, sign);
         width *= r;
@@ -256,12 +302,26 @@ public:
   }
   void run(const T *x, T *out) override {
     T *a = tmp.data(), *b = a + 2 * n;
-    if (first == 4)
+    switch (first) {
+    case 4:
       start4(x, a);
-    else if (first == 5)
+      break;
+    case 5:
       start_odd<5>(x, a);
-    else
+      break;
+    case 7:
       start_odd<7>(x, a);
+      break;
+    case 9:
+      start_odd<9>(x, a);
+      break;
+    case 11:
+      start_odd<11>(x, a);
+      break;
+    case 13:
+      start_odd<13>(x, a);
+      break;
+    }
     if (first == 4)
       finish<false>(a, b, out);
     else
@@ -282,7 +342,26 @@ public:
 } // namespace
 
 template <class T> KernelPtr<T> interleaved_plan(int n, int sign, T scale) {
-  return std::make_unique<Interleaved<T>>(n, sign, scale);
+  int rest = n;
+  for (int radix : {2, 3, 5, 7, 11, 13})
+    while (rest % radix == 0)
+      rest /= radix;
+  if (rest != 1)
+    return {};
+  // At least one full vector must fit in each first-stage input group.
+  // Radix 4 has a scalar cleanup loop for short transforms.
+  int first = 0;
+  if (n % 4 == 0)
+    first = 4;
+  else
+    for (int r : {5, 7, 9, 11, 13})
+      if (n % r == 0 && n / r >= Ops<T>::lanes) {
+        first = r;
+        break;
+      }
+  if (!first)
+    return {};
+  return std::make_unique<Interleaved<T>>(n, sign, scale, first);
 }
 template KernelPtr<float> interleaved_plan(int, int, float);
 template KernelPtr<double> interleaved_plan(int, int, double);

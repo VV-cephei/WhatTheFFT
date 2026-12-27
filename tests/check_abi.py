@@ -29,9 +29,11 @@ def library(path):
     return lib
 
 
-def check(lib, shape, dtype, kind, sign, rng):
-    batch = 2
-    full = (batch,) + shape
+def check(lib, shape, dtype, kind, sign, rng, batch=2):
+    # NumPy 1.x caps rank at 32 including the batch axis. A leading
+    # singleton has no effect on a DFT. Keep the full rank for the C plan.
+    reference_shape = shape[1:] if len(shape) == 32 and shape[0] == 1 else shape
+    full = (batch,) + reference_shape
     axes = tuple(range(1, len(full)))
     compact = full[:-1] + (full[-1] // 2 + 1,)
     complex_dtype = np.complex64 if dtype == np.float32 else np.complex128
@@ -45,7 +47,7 @@ def check(lib, shape, dtype, kind, sign, rng):
     if kind == 1:
         ref = np.fft.rfftn(src, axes=axes) * scale
     elif kind == 2:
-        ref = np.fft.irfftn(src, s=shape, axes=axes)
+        ref = np.fft.irfftn(src, s=reference_shape, axes=axes)
     elif sign < 0:
         ref = np.fft.fftn(src, axes=axes) * scale
     else:
@@ -83,7 +85,14 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("library")
     p.add_argument("--max-power", type=int, default=16)
+    p.add_argument(
+        "--full",
+        action="store_true",
+        help="check every length 1..2048 plus larger composite, prime and multidimensional cases",
+    )
     args = p.parse_args()
+    if not 4 <= args.max_power <= 24:
+        p.error("--max-power must be in [4, 24]")
     lib = library(args.library)
     rng = np.random.default_rng(2026)
     lengths = set(range(1, 130)) | {1 << m for m in range(4, args.max_power + 1)}
@@ -108,6 +117,17 @@ def main():
             96000,
         ]
     )
+    if args.full:
+        lengths.update(range(1, 2049))
+        lengths.update((2053, 4095, 4097, 8191, 8193, 10007, 65521, 65537, 131071))
+        # Multiple stages per supported factor, neighboring lengths, and
+        # products with large factors requiring the convolution path.
+        for r in (2, 3, 5, 7, 11, 13, 17, 19, 31):
+            for s in (2, 3, 5, 7, 11, 13, 17):
+                for base in (16, 27, 70, 125, 243):
+                    lengths.add(base * r * s)
+        for m in range(11, min(17, args.max_power) + 1):
+            lengths.update(((1 << m) - 1, (1 << m) + 1))
     shapes = [(n,) for n in sorted(lengths)] + [
         (2, 3),
         (3, 4),
@@ -128,6 +148,23 @@ def main():
         (1, 3, 4, 12),
         (8, 17, 32),
     ]
+    if args.full:
+        for h in (1, 2, 5, 8, 17, 33, 65, 127):
+            for w in (1, 2, 3, 9, 17, 29, 32, 45, 77, 143):
+                shapes.append((h, w))
+        shapes.extend(
+            (
+                (11, 13, 17),
+                (3, 7, 37),
+                (3, 25, 2, 45),
+                (4, 1, 7, 1, 13),
+                (1,) * 31 + (7,),
+                (12, 15, 70),
+                (480, 640),
+                (511, 512),
+                (512, 513),
+            )
+        )
     count = 0
     for case in product(
         shapes, (np.float32, np.float64), ((0, -1), (0, 1), (1, -1), (2, 1))
@@ -135,6 +172,33 @@ def main():
         shape, dtype, op = case
         try:
             check(lib, shape, dtype, *op, rng)
+            if (
+                args.full
+                and len(shape) == 1
+                and shape[0]
+                in (
+                    1,
+                    2,
+                    3,
+                    5,
+                    11,
+                    32,
+                    45,
+                    77,
+                    143,
+                    251,
+                    256,
+                    315,
+                    480,
+                    1000,
+                    1024,
+                    4093,
+                    44100,
+                )
+            ):
+                for batch in (1, 3, 7, 8):
+                    check(lib, shape, dtype, *op, rng, batch=batch)
+                    count += 1
         except Exception:
             print("Failed", case)
             raise

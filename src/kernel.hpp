@@ -16,6 +16,7 @@ inline bool has_avx2() noexcept {
 }
 template <class T> void avx2_pairs(const T *x, T *out, const T *rot, int m, T scale);
 KernelPtr<double> avx2_plan(int n, int sign, double scale);
+KernelPtr<float> single_plan(int n, int sign, float factor);
 template <class T> KernelPtr<T> interleaved_plan(int n, int sign, T scale);
 #endif
 template <class T> KernelPtr<T> complex_plan(int n, int sign, T scale);

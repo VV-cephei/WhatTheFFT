@@ -167,6 +167,21 @@ public:
   Bluestein(int n, int sign, T scale) : n(n), chirp(n) {
     while (m < 2 * n - 1)
       m *= 2;
+    // Keep the power-of-two kernel unless a 2,3,5-smooth convolution
+    // saves at least a quarter of its workspace. Requiring a multiple of
+    // 16 also keeps all radix-4 SIMD groups full. The padded support
+    // must still contain the entire two-sided chirp (2*n - 1 samples).
+    const int limit = 3 * m / 4;
+    if (m >= 1024 && 2 * n - 1 <= limit) {
+      for (int a = 16; a <= limit; a *= 3)
+        for (int b = a; b <= limit; b *= 5) {
+          int length = b;
+          while (length < 2 * n - 1)
+            length *= 2;
+          if (length <= limit)
+            m = std::min(m, length);
+        }
+    }
     fft = complex_plan<T>(m, -1, T(1));
     work.resize(2 * m);
     spectrum.resize(2 * m);

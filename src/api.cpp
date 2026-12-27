@@ -14,13 +14,11 @@ template <class T> KernelPtr<T> complex_plan(int n, int sign, T scale) {
     if constexpr (std::is_same_v<T, double>) {
       if (n >= 16 && n <= WTFFT_MAX_LENGTH && !(n & (n - 1)))
         return avx2_plan(n, sign, scale);
+    } else if (n >= 32 && n <= 65536 && !(n & (n - 1))) {
+      return single_plan(n, sign, scale);
     }
-    int rest = n;
-    for (int r : {2, 3, 5, 7})
-      while (rest % r == 0)
-        rest /= r;
-    if (rest == 1 && (n % 4 == 0 || (n >= 28 && (n % 5 == 0 || n % 7 == 0))))
-      return interleaved_plan(n, sign, scale);
+    if (auto kernel = interleaved_plan(n, sign, scale))
+      return kernel;
   }
 #endif
   auto factors = Mixed<T>::factors(n);
