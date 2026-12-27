@@ -1,0 +1,313 @@
+#include "../kernel.hpp"
+#include <algorithm>
+#include <immintrin.h>
+#include <vector>
+
+namespace wtfft {
+namespace {
+// Keep complex pairs together through the whole transform. One lane pair
+// represents one complex number. The first pass transposes four outputs
+// into the low digit and later passes never have to shuffle between lanes.
+template <class T> struct Ops;
+
+template <> struct Ops<float> {
+  using V = __m256;
+  static constexpr int lanes = 4;
+  static V load(const float *p) { return _mm256_loadu_ps(p); }
+  static void store(float *p, V v) { _mm256_storeu_ps(p, v); }
+  static V splat(float x) { return _mm256_set1_ps(x); }
+  static V flip(V x) { return _mm256_permute_ps(x, 0xb1); }
+  static V mirror(V x) {
+    V r = _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(x), 0x1b));
+    return _mm256_xor_ps(r,
+                         _mm256_setr_ps(0.f, -0.f, 0.f, -0.f, 0.f, -0.f, 0.f, -0.f));
+  }
+  static V rotate(V x, V w) {
+    return _mm256_fmaddsub_ps(x, _mm256_moveldup_ps(w),
+                              flip(x) * _mm256_movehdup_ps(w));
+  }
+  static V imaginary(V x, int sign) {
+    V mask = _mm256_setr_ps(-0.f, 0.f, -0.f, 0.f, -0.f, 0.f, -0.f, 0.f);
+    if (sign < 0)
+      mask = _mm256_xor_ps(mask, splat(-0.f));
+    return _mm256_xor_ps(flip(x), mask);
+  }
+  static void transpose(float *dest, V *z) {
+    auto a = _mm256_castps_pd(z[0]), b = _mm256_castps_pd(z[1]);
+    auto c = _mm256_castps_pd(z[2]), d = _mm256_castps_pd(z[3]);
+    auto e = _mm256_unpacklo_pd(a, b), f = _mm256_unpackhi_pd(a, b);
+    auto g = _mm256_unpacklo_pd(c, d), h = _mm256_unpackhi_pd(c, d);
+    store(dest, _mm256_castpd_ps(_mm256_permute2f128_pd(e, g, 0x20)));
+    store(dest + 8, _mm256_castpd_ps(_mm256_permute2f128_pd(f, h, 0x20)));
+    store(dest + 16, _mm256_castpd_ps(_mm256_permute2f128_pd(e, g, 0x31)));
+    store(dest + 24, _mm256_castpd_ps(_mm256_permute2f128_pd(f, h, 0x31)));
+  }
+};
+template <> struct Ops<double> {
+  using V = __m256d;
+  static constexpr int lanes = 2;
+  static V load(const double *p) { return _mm256_loadu_pd(p); }
+  static void store(double *p, V v) { _mm256_storeu_pd(p, v); }
+  static V splat(double x) { return _mm256_set1_pd(x); }
+  static V flip(V x) { return _mm256_permute_pd(x, 5); }
+  static V mirror(V x) {
+    V r = _mm256_permute2f128_pd(x, x, 1);
+    return _mm256_xor_pd(r, _mm256_setr_pd(0., -0., 0., -0.));
+  }
+  static V rotate(V x, V w) {
+    return _mm256_fmaddsub_pd(x, _mm256_movedup_pd(w),
+                              flip(x) * _mm256_permute_pd(w, 15));
+  }
+  static V imaginary(V x, int sign) {
+    V mask = sign < 0 ? _mm256_setr_pd(0., -0., 0., -0.)
+                      : _mm256_setr_pd(-0., 0., -0., 0.);
+    return _mm256_xor_pd(flip(x), mask);
+  }
+  static void transpose(double *dest, V *z) {
+    store(dest, _mm256_permute2f128_pd(z[0], z[1], 0x20));
+    store(dest + 4, _mm256_permute2f128_pd(z[2], z[3], 0x20));
+    store(dest + 8, _mm256_permute2f128_pd(z[0], z[1], 0x31));
+    store(dest + 12, _mm256_permute2f128_pd(z[2], z[3], 0x31));
+  }
+};
+
+template <class T> class Interleaved final : public Kernel<T> {
+  using O = Ops<T>;
+  using V = typename O::V;
+  static constexpr int L = O::lanes;
+  struct Twiddle {
+    V w;
+  };
+  struct Pass {
+    int width, radix;
+    std::vector<Twiddle> weights;
+    Pass(int width, int radix, int sign) : width(width), radix(radix) {
+      weights.reserve((width + L - 1) / L * (radix - 1));
+      for (int i = 0; i < width; i += L)
+        for (int k = 1; k < radix; k++) {
+          T d[2 * L];
+          for (int t = 0; t < L; t++)
+            Pair<T>::root(sign * k * (std::min(i, width - L) + t), radix * width)
+                .store(d + 2 * t);
+          weights.push_back({O::load(d)});
+        }
+    }
+  };
+  int n, sign, first;
+  T scale;
+  std::vector<T> tmp;
+  std::vector<Pass> passes;
+
+  template <int R> inline void butterfly(V *z) const {
+    if constexpr (R == 2) {
+      V a = z[0];
+      z[0] = a + z[1];
+      z[1] = a - z[1];
+    } else if constexpr (R == 3) {
+      V a = z[1] + z[2], b = z[1] - z[2];
+      V c = z[0] - O::splat(0.5) * a;
+      V d = O::imaginary(b, sign) * O::splat(0.86602540378443864676);
+      z[0] += a;
+      z[1] = c + d;
+      z[2] = c - d;
+    } else if constexpr (R == 4) {
+      V a = z[0] + z[2], b = z[0] - z[2], c = z[1] + z[3],
+        d = O::imaginary(z[1] - z[3], sign);
+      z[0] = a + c;
+      z[2] = a - c;
+      z[1] = b + d;
+      z[3] = b - d;
+    } else if constexpr (R == 5) {
+      V a = z[1] + z[4], b = z[2] + z[3];
+      V c = O::imaginary(z[1] - z[4], sign), d = O::imaginary(z[2] - z[3], sign);
+      V f = z[0] - O::splat(0.25) * (a + b),
+        g = O::splat(0.5590169943749474241) * (a - b);
+      V s = O::splat(0.95105651629515357212), t = O::splat(0.58778525229247312917);
+      V u = c * s + d * t, v = c * t - d * s;
+      z[0] += a + b;
+      z[1] = (f + g) + u;
+      z[4] = (f + g) - u;
+      z[2] = (f - g) + v;
+      z[3] = (f - g) - v;
+    } else if constexpr (R == 7) {
+      constexpr double c[] = {1,
+                              0.62348980185873353053,
+                              -0.22252093395631440429,
+                              -0.90096886790241912624,
+                              -0.90096886790241912624,
+                              -0.22252093395631440429,
+                              0.62348980185873353053};
+      constexpr double s[] = {0,
+                              0.78183148246802980871,
+                              0.97492791218182360702,
+                              0.43388373911755812048,
+                              -0.43388373911755812048,
+                              -0.97492791218182360702,
+                              -0.78183148246802980871};
+      V sums[3], diffs[3];
+      for (int k = 0; k < 3; k++) {
+        sums[k] = z[k + 1] + z[6 - k];
+        diffs[k] = O::imaginary(z[k + 1] - z[6 - k], sign);
+      }
+      for (int j = 1; j <= 3; j++) {
+        V a = z[0], b = O::splat(0);
+        for (int k = 0; k < 3; k++) {
+          a += O::splat(c[j * (k + 1) % 7]) * sums[k];
+          b += O::splat(s[j * (k + 1) % 7]) * diffs[k];
+        }
+        z[j] = a + b;
+        z[7 - j] = a - b;
+      }
+      z[0] += sums[0] + sums[1] + sums[2];
+    }
+  }
+
+  void start4(const T *x, T *dest) const {
+    int i = 0;
+    for (; i + L <= n / 4; i += L) {
+      V z[4];
+      for (int k = 0; k < 4; k++)
+        z[k] = O::load(x + 2 * (k * (n / 4) + i));
+      butterfly<4>(z);
+      O::transpose(dest + 8 * i, z);
+    }
+    // For example, a 1000-point float transform has two remaining columns.
+    for (; i < n / 4; i++) {
+      Pair<T> z[4];
+      for (int k = 0; k < 4; k++)
+        z[k] = Pair<T>::load(x + 2 * (k * (n / 4) + i));
+      auto a = z[0] + z[2], b = z[0] - z[2], c = z[1] + z[3], d = z[1] - z[3];
+      Pair<T> t = {-sign * d.i, sign * d.r};
+      (a + c).store(dest + 8 * i);
+      (b + t).store(dest + 8 * i + 2);
+      (a - c).store(dest + 8 * i + 4);
+      (b - t).store(dest + 8 * i + 6);
+    }
+  }
+  template <int R> void start_odd(const T *x, T *dest) const {
+    int stride = n / R;
+    for (int t = 0; t < stride; t += L) {
+      int i = std::min(t, stride - L);
+      V z[R];
+      for (int k = 0; k < R; k++)
+        z[k] = O::load(x + 2 * (k * stride + i));
+      butterfly<R>(z);
+      T rows[R][2 * L];
+      for (int k = 0; k < R; k++)
+        O::store(rows[k], z[k]);
+      for (int lane = 0; lane < L; lane++)
+        for (int k = 0; k < R; k++)
+          Pair<T>::load(rows[k] + 2 * lane).store(dest + 2 * ((i + lane) * R + k));
+    }
+  }
+
+  template <int R, bool Scale, bool Tail>
+  void stage(const Pass &p, const T *__restrict src, T *__restrict dst) const {
+    const int stride = n / R, w = p.width;
+    for (int j = 0; j < stride; j += w) {
+      const auto *weights = p.weights.data();
+      // If the width is odd, repeat part of the preceding tile so the
+      // final vector ends exactly at the last element. The two arrays
+      // are separate and the repeated stores have identical values.
+      for (int t = 0; t < w; t += L) {
+        int i = Tail ? std::min(t, w - L) : t;
+        V a[R];
+        a[0] = O::load(src + 2 * (j + i));
+        for (int k = 1; k < R; k++)
+          a[k] =
+              O::rotate(O::load(src + 2 * (j + i + k * stride)), weights[k - 1].w);
+        butterfly<R>(a);
+        for (int k = 0; k < R; k++) {
+          if constexpr (Scale)
+            a[k] *= O::splat(scale);
+          O::store(dst + 2 * (j * R + i + k * w), a[k]);
+        }
+        weights += R - 1;
+      }
+    }
+  }
+  template <bool Scale, bool Tail>
+  void pass(const Pass &p, const T *src, T *dst) const {
+    switch (p.radix) {
+    case 2:
+      return stage<2, Scale, Tail>(p, src, dst);
+    case 3:
+      return stage<3, Scale, Tail>(p, src, dst);
+    case 4:
+      return stage<4, Scale, Tail>(p, src, dst);
+    case 5:
+      return stage<5, Scale, Tail>(p, src, dst);
+    case 7:
+      return stage<7, Scale, Tail>(p, src, dst);
+    }
+  }
+
+public:
+  Interleaved(int n, int sign, T scale)
+      : n(n), sign(sign), scale(scale), tmp(4 * n) {
+    first = n % 4 == 0 ? 4 : n % 5 == 0 ? 5 : 7;
+    int width = first;
+    for (int r : {4, 3, 5, 7, 2}) {
+      while ((n / width) % r == 0) {
+        passes.emplace_back(width, r, sign);
+        width *= r;
+      }
+    }
+  }
+  void run(const T *x, T *out) override {
+    T *a = tmp.data(), *b = a + 2 * n;
+    if (first == 4)
+      start4(x, a);
+    else if (first == 5)
+      start_odd<5>(x, a);
+    else
+      start_odd<7>(x, a);
+    if (first == 4)
+      finish<false>(a, b, out);
+    else
+      finish<true>(a, b, out);
+  }
+  template <bool Tail> void finish(T *a, T *b, T *out) {
+    for (size_t j = 0; j + 1 < passes.size(); j++) {
+      pass<false, Tail>(passes[j], a, b);
+      std::swap(a, b);
+    }
+    if (scale == T(1))
+      pass<false, Tail>(passes.back(), a, out);
+    else
+      pass<true, Tail>(passes.back(), a, out);
+  }
+  const char *name() const noexcept override { return "avx2-interleaved"; }
+};
+} // namespace
+
+template <class T> KernelPtr<T> interleaved_plan(int n, int sign, T scale) {
+  return std::make_unique<Interleaved<T>>(n, sign, scale);
+}
+template KernelPtr<float> interleaved_plan(int, int, float);
+template KernelPtr<double> interleaved_plan(int, int, double);
+// Combine conjugate pairs for an even real transform. Reverse both
+// complex order and imaginary signs at the high-frequency boundary.
+template <class T>
+void avx2_pairs(const T *x, T *out, const T *rot, int m, T scale) {
+  using O = Ops<T>;
+  constexpr int L = O::lanes;
+  auto factor = O::splat(scale);
+  int k = 1;
+  for (; k + L - 1 <= m / 2; k += L) {
+    int high = m - k - L + 1;
+    auto p = O::load(x + 2 * k), q = O::mirror(O::load(x + 2 * high));
+    auto u = p + q, v = O::rotate(p - q, O::load(rot + 2 * k));
+    O::store(out + 2 * k, (u + v) * factor);
+    O::store(out + 2 * high, O::mirror((u - v) * factor));
+  }
+  for (; k <= m / 2; ++k) {
+    auto p = Pair<T>::load(x + 2 * k), q = Pair<T>::load(x + 2 * (m - k)).conj();
+    auto u = p + q, v = (p - q) * Pair<T>::load(rot + 2 * k);
+    ((u + v) * scale).store(out + 2 * k);
+    ((u - v).conj() * scale).store(out + 2 * (m - k));
+  }
+}
+template void avx2_pairs(const float *, float *, const float *, int, float);
+template void avx2_pairs(const double *, double *, const double *, int, double);
+} // namespace wtfft

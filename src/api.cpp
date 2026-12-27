@@ -10,10 +10,17 @@
 namespace wtfft {
 template <class T> KernelPtr<T> complex_plan(int n, int sign, T scale) {
 #ifdef WTFFT_HAVE_AVX2
-  if constexpr (std::is_same_v<T, double>) {
-    if (n >= 16 && n <= WTFFT_MAX_LENGTH && !(n & (n - 1)) &&
-        __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma"))
-      return avx2_plan(n, sign, scale);
+  if (n >= 8 && has_avx2()) {
+    if constexpr (std::is_same_v<T, double>) {
+      if (n >= 16 && n <= WTFFT_MAX_LENGTH && !(n & (n - 1)))
+        return avx2_plan(n, sign, scale);
+    }
+    int rest = n;
+    for (int r : {2, 3, 5, 7})
+      while (rest % r == 0)
+        rest /= r;
+    if (rest == 1 && (n % 4 == 0 || (n >= 28 && (n % 5 == 0 || n % 7 == 0))))
+      return interleaved_plan(n, sign, scale);
   }
 #endif
   auto factors = Mixed<T>::factors(n);

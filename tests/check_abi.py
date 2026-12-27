@@ -87,7 +87,27 @@ def main():
     lib = library(args.library)
     rng = np.random.default_rng(2026)
     lengths = set(range(1, 130)) | {1 << m for m in range(4, args.max_power + 1)}
-    lengths.update([192, 210, 243, 257, 315, 480, 625, 1000, 1023, 1500, 2400, 4093])
+    lengths.update(
+        [
+            192,
+            210,
+            243,
+            257,
+            315,
+            480,
+            625,
+            1000,
+            1023,
+            1500,
+            2400,
+            4093,
+            11025,
+            22050,
+            44100,
+            48000,
+            96000,
+        ]
+    )
     shapes = [(n,) for n in sorted(lengths)] + [
         (2, 3),
         (3, 4),

@@ -9,7 +9,20 @@ template <class T> class Real final : public Kernel<T> {
   bool inverse;
   KernelPtr<T> fft;
   std::vector<T> buf;
-  std::vector<Z> rotation;
+  std::vector<T> rotation;
+
+  void combine(const T *x, T *out, T factor) const {
+#ifdef WTFFT_HAVE_AVX2
+    if (m >= 8 && has_avx2())
+      return avx2_pairs(x, out, rotation.data(), m, factor);
+#endif
+    for (int k = 1; k <= m / 2; k++) {
+      auto p = Z::load(x + 2 * k), q = Z::load(x + 2 * (m - k)).conj();
+      auto u = p + q, v = (p - q) * Z::load(rotation.data() + 2 * k);
+      ((u + v) * factor).store(out + 2 * k);
+      ((u - v).conj() * factor).store(out + 2 * (m - k));
+    }
+  }
 
   void forward(const T *x, T *out) {
     // Interpret consecutive pairs as x_even + i*x_odd. Mirrored bins
@@ -19,13 +32,7 @@ template <class T> class Real final : public Kernel<T> {
     out[0] = (a[0] + a[1]) * scale;
     out[2 * m] = (a[0] - a[1]) * scale;
     out[1] = out[2 * m + 1] = 0;
-    T half = scale * T(0.5);
-    for (int k = 1; k <= m / 2; k++) {
-      auto p = Z::load(a + 2 * k), q = Z::load(a + 2 * (m - k)).conj();
-      auto u = p + q, v = (p - q) * rotation[k];
-      ((u + v) * half).store(out + 2 * k);
-      ((u - v).conj() * half).store(out + 2 * (m - k));
-    }
+    combine(a, out, scale * T(0.5));
   }
 
   void backward(const T *x, T *out) {
@@ -34,12 +41,7 @@ template <class T> class Real final : public Kernel<T> {
     // including the endpoints where the imaginary components are ignored.
     a[0] = (x[0] + x[2 * m]) * scale;
     a[1] = (x[0] - x[2 * m]) * scale;
-    for (int k = 1; k <= m / 2; k++) {
-      auto p = Z::load(x + 2 * k), q = Z::load(x + 2 * (m - k)).conj();
-      auto u = p + q, v = (p - q) * rotation[k];
-      ((u + v) * scale).store(a + 2 * k);
-      ((u - v).conj() * scale).store(a + 2 * (m - k));
-    }
+    combine(x, a, scale);
     fft->run(a, out);
   }
 
@@ -73,10 +75,10 @@ public:
       : n(n), m(n / 2), scale(scale), inverse(sign > 0),
         fft(complex_plan<T>((n & 1) ? n : m, sign, T(1))), buf((n & 1) ? 2 * n : n) {
     if (!(n & 1)) {
-      rotation.resize(m / 2 + 1);
+      rotation.resize(2 * (m / 2 + 1));
       for (int k = 1; k <= m / 2; k++) {
         auto w = Z::root(sign * k, n);
-        rotation[k] = {-sign * w.i, sign * w.r};
+        Z{-sign * w.i, sign * w.r}.store(rotation.data() + 2 * k);
       }
     }
   }

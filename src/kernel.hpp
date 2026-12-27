@@ -11,7 +11,12 @@ template <class T> struct Kernel {
 template <class T> using KernelPtr = std::unique_ptr<Kernel<T>>;
 
 #ifdef WTFFT_HAVE_AVX2
+inline bool has_avx2() noexcept {
+  return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+}
+template <class T> void avx2_pairs(const T *x, T *out, const T *rot, int m, T scale);
 KernelPtr<double> avx2_plan(int n, int sign, double scale);
+template <class T> KernelPtr<T> interleaved_plan(int n, int sign, T scale);
 #endif
 template <class T> KernelPtr<T> complex_plan(int n, int sign, T scale);
 
