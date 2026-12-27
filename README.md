@@ -1,0 +1,73 @@
+# WhatTheFFT
+
+**Fourier transforms for C, C++ and Python.** One CPU thread per plan, reusable workspace, and no FFT library dependencies. Released under [0BSD](LICENSE).
+
+WhatTheFFT computes real and complex FFTs in single or double precision. It supports batches, multiple dimensions, powers of two, mixed radices and prime lengths. The first optimized kernels target double-precision powers of two on x86-64 with AVX2 and FMA. Other sizes and CPUs have a portable C++17 path.
+
+## Try it with Python
+
+From a checkout, with a C++17 compiler, Python development headers and Python 3.9 or newer installed, run
+
+```sh
+python -m pip install ".[scipy]"
+```
+
+```python
+import numpy as np
+import whatthefft as fft
+
+x = np.random.default_rng(7).normal(size=(8, 1024))
+bins = fft.rfft(x)
+np.testing.assert_allclose(fft.irfft(bins), x, atol=1e-12)
+
+# Reuse a plan and an output array for a stream of frames.
+with fft.Plan(1024, real=True) as forward:
+    forward(x, out=bins)
+    print(forward.backend)
+```
+
+The functions `fft`, `ifft`, `rfft` and `irfft` accept a length and axis. Their `2` and `n` variants accept a shape and axes. Single-precision inputs stay single precision. For odd lengths, pass the original length to `irfft` or the original shape to `irfftn`.
+
+### Use it in SciPy
+
+```python
+from scipy import fft as scipy_fft, signal
+from whatthefft import scipy_backend
+
+with scipy_fft.set_backend(scipy_backend, only=True):
+    filtered = signal.fftconvolve([1., 2., 3.], [0.5, 0.5])
+```
+
+The [SciPy context manager](https://docs.scipy.org/doc/scipy/reference/generated/scipy.fft.set_backend.html) scopes the change. Use `only=True` to detect unsupported calls during testing. Omit it to allow fallback for routines such as DCT, multi-worker requests, external plans and extended precision.
+
+## Build the native library
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DWTFFT_TESTS=ON
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+cmake --install build --prefix "$PWD/build/install"
+```
+
+Add `-DBUILD_SHARED_LIBS=ON` to build a shared library. Use `find_package(whatthefft CONFIG REQUIRED)` or `add_subdirectory(WhatTheFFT)`, then link `whatthefft::whatthefft`.
+
+```cpp
+#include <whatthefft.hpp>
+#include <complex>
+#include <vector>
+
+int main() {
+    std::vector<float> samples(1024);
+    std::vector<std::complex<float>> bins(513);
+    whatthefft::Plan<float> forward(1024, WTFFT_FORWARD, 1, WTFFT_R2C);
+    forward.execute(samples.data(), bins.data());
+}
+```
+
+The [C API](include/whatthefft.h) includes batched and in-place transforms. The [C++ wrapper](include/whatthefft.hpp) owns the same plans. See [the transform contract](docs/api.md) for normalization, dimensions, memory and concurrency.
+
+## Status
+
+Early development. The SciPy backend is opt-in. Treat performance as specific to the CPU, size, precision and workload. An arithmetic operation count alone does not predict execution time.
+
+See [contributing and testing](CONTRIBUTING.md). The [license](LICENSE) allows redistribution and commercial use without an attribution condition. External programs and optional dependencies retain their own licenses.

@@ -1,0 +1,11 @@
+add_executable(test_c test_api.c)
+target_link_libraries(test_c PRIVATE whatthefft)
+if(NOT MSVC)
+  target_link_libraries(test_c PRIVATE m)
+endif()
+add_test(NAME c_api COMMAND test_c)
+
+add_executable(test_cpp test_api.cpp)
+target_compile_features(test_cpp PRIVATE cxx_std_17)
+target_link_libraries(test_cpp PRIVATE whatthefft)
+add_test(NAME cpp_api COMMAND test_cpp)

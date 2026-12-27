@@ -1,0 +1,45 @@
+#include "whatthefft.h"
+#include <errno.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#define CHECK(test)                                                                 \
+  do {                                                                              \
+    if (!(test)) {                                                                  \
+      fprintf(stderr, "Failed at %d: %s\n", __LINE__, #test);                       \
+      return 1;                                                                     \
+    }                                                                               \
+  } while (0)
+
+int main(void) {
+  int bad_shape[] = {65536, 65536};
+  CHECK(!wtfft_create(0, WTFFT_C2C, WTFFT_F64, 1, 1) && errno == EINVAL);
+  CHECK(!wtfft_create(32, WTFFT_C2C, WTFFT_F64, 0, 1) && errno == EINVAL);
+  CHECK(!wtfft_create(16, WTFFT_C2C, WTFFT_F64, 1, NAN) && errno == EINVAL);
+  CHECK(!wtfft_create(16, WTFFT_R2C, WTFFT_F32, 1, 1) && errno == EINVAL);
+  CHECK(!wtfft_create(16, WTFFT_C2R, WTFFT_F32, -1, 1) && errno == EINVAL);
+  CHECK(!wtfft_create_nd(1, NULL, WTFFT_C2C, WTFFT_F32, 1, 1) && errno == EINVAL);
+  CHECK(!wtfft_create_nd(2, bad_shape, WTFFT_C2C, WTFFT_F32, 1, 1) &&
+        errno == EINVAL);
+  enum { n = 128 };
+  double x[2 * n + 1] = {0}, y[2 * n];
+  x[2] = 1;
+  wtfft_plan *p = wtfft_create(n, WTFFT_C2C, WTFFT_F64, WTFFT_FORWARD, 1);
+  CHECK(p && wtfft_backend(p) && wtfft_input_bytes(p) == sizeof(y));
+  CHECK(wtfft_output_bytes(p) == sizeof(y));
+  CHECK(wtfft_many(p, NULL, NULL, 0) == 0);
+  CHECK(wtfft_many(p, x, y, SIZE_MAX) == EINVAL);
+  CHECK(wtfft_execute(NULL, x, y) == EINVAL);
+  CHECK(wtfft_execute(p, NULL, y) == EINVAL);
+  CHECK(wtfft_execute(p, x, x + 1) == EINVAL);
+  CHECK(wtfft_execute(p, x + 1, x) == EINVAL);
+  CHECK(wtfft_execute(p, x, y) == 0);
+  wtfft_destroy(p);
+  wtfft_destroy(NULL);
+  for (int k = 0; k < n; ++k) {
+    double t = -2 * acos(-1.0) * k / n;
+    CHECK(fabs(y[2 * k] - cos(t)) < 1e-12 && fabs(y[2 * k + 1] - sin(t)) < 1e-12);
+  }
+  return 0;
+}

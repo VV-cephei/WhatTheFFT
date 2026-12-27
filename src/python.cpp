@@ -1,0 +1,164 @@
+// CPython buffer protocol binding. No NumPy headers are needed at build time.
+#define PY_SSIZE_T_CLEAN
+#include "whatthefft.h"
+#include <Python.h>
+#include <cerrno>
+#include <cstring>
+#include <memory>
+#include <new>
+
+namespace {
+constexpr char name[] = "whatthefft.plan";
+
+struct Handle {
+  wtfft_plan *plan;
+  PyThread_type_lock lock;
+  int rank;
+  int shape[WTFFT_MAX_RANK];
+  int itemsize;
+  bool real_in, real_out;
+  ~Handle() {
+    if (lock)
+      PyThread_free_lock(lock);
+    wtfft_destroy(plan);
+  }
+};
+
+void destroy(PyObject *capsule) {
+  delete static_cast<Handle *>(PyCapsule_GetPointer(capsule, name));
+}
+
+PyObject *create(PyObject *, PyObject *args) {
+  PyObject *shape;
+  int kind, itemsize, sign;
+  double scale;
+  if (!PyArg_ParseTuple(args, "O!iiid:create", &PyTuple_Type, &shape, &kind,
+                        &itemsize, &sign, &scale))
+    return nullptr;
+  auto rank = PyTuple_GET_SIZE(shape);
+  if (rank < 1 || rank > WTFFT_MAX_RANK || kind < 0 || kind > 2 ||
+      (itemsize != 4 && itemsize != 8)) {
+    PyErr_SetString(PyExc_ValueError, "invalid FFT rank, precision or kind");
+    return nullptr;
+  }
+  std::unique_ptr<Handle> h(new (std::nothrow) Handle{});
+  if (!h)
+    return PyErr_NoMemory();
+  h->rank = int(rank);
+  h->itemsize = itemsize;
+  h->real_in = kind == WTFFT_R2C;
+  h->real_out = kind == WTFFT_C2R;
+  for (int i = 0; i < rank; i++) {
+    long n = PyLong_AsLong(PyTuple_GET_ITEM(shape, i));
+    if (PyErr_Occurred())
+      return nullptr;
+    if (n < 1 || n > WTFFT_MAX_LENGTH) {
+      PyErr_SetString(PyExc_ValueError, "FFT length out of range");
+      return nullptr;
+    }
+    h->shape[i] = int(n);
+  }
+  int error;
+  Py_BEGIN_ALLOW_THREADS h->plan = wtfft_create_nd(
+      h->rank, h->shape, wtfft_kind(kind), wtfft_precision(itemsize), sign, scale);
+  error = errno;
+  Py_END_ALLOW_THREADS if (!h->plan) {
+    if (error == ENOMEM)
+      return PyErr_NoMemory();
+    PyErr_SetString(PyExc_ValueError, "invalid FFT shape, direction or scale");
+    return nullptr;
+  }
+  h->lock = PyThread_allocate_lock();
+  if (!h->lock)
+    return PyErr_NoMemory();
+  auto result = PyCapsule_New(h.get(), name, destroy);
+  if (result)
+    h.release();
+  return result;
+}
+
+struct View {
+  Py_buffer buf{};
+  ~View() {
+    if (buf.obj)
+      PyBuffer_Release(&buf);
+  }
+  bool get(PyObject *obj, const Handle &h, bool write) {
+    int flags = PyBUF_C_CONTIGUOUS | PyBUF_FORMAT | (write ? PyBUF_WRITABLE : 0);
+    if (PyObject_GetBuffer(obj, &buf, flags))
+      return false;
+    bool real = write ? h.real_out : h.real_in;
+    bool compact = write ? h.real_in : h.real_out;
+    const char *format = h.itemsize == 8 ? (real ? "d" : "Zd") : (real ? "f" : "Zf");
+    if (!buf.format || std::strcmp(buf.format, format) ||
+        buf.itemsize != h.itemsize * (real ? 1 : 2) || buf.ndim < h.rank ||
+        !buf.shape || buf.len < 0) {
+      PyErr_SetString(PyExc_ValueError, "wrong FFT buffer type or rank");
+      return false;
+    }
+    for (int i = 0; i < h.rank; i++) {
+      int n = h.shape[i];
+      if (i == h.rank - 1 && compact)
+        n = n / 2 + 1;
+      if (buf.shape[buf.ndim - h.rank + i] != n) {
+        PyErr_SetString(PyExc_ValueError, "buffer does not match planned shape");
+        return false;
+      }
+    }
+    return true;
+  }
+};
+
+PyObject *execute(PyObject *, PyObject *args) {
+  PyObject *capsule, *src, *dst;
+  if (!PyArg_ParseTuple(args, "OOO:execute", &capsule, &src, &dst))
+    return nullptr;
+  auto h = static_cast<Handle *>(PyCapsule_GetPointer(capsule, name));
+  if (!h)
+    return nullptr;
+  View x, y;
+  if (!x.get(src, *h, false) || !y.get(dst, *h, true))
+    return nullptr;
+  auto dx = wtfft_input_bytes(h->plan), dy = wtfft_output_bytes(h->plan);
+  size_t count = size_t(x.buf.len) / dx;
+  if (size_t(x.buf.len) % dx || size_t(y.buf.len) % dy ||
+      size_t(y.buf.len) / dy != count || (count && x.buf.buf == y.buf.buf)) {
+    PyErr_SetString(PyExc_ValueError,
+                    "use separate buffers with the same batch count");
+    return nullptr;
+  }
+  // The args tuple owns the capsule until both buffers are released.
+  // Wait without the GIL so an in-flight call can finish on another thread.
+  int error;
+  Py_BEGIN_ALLOW_THREADS PyThread_acquire_lock(h->lock, WAIT_LOCK);
+  error = wtfft_many(h->plan, x.buf.buf, y.buf.buf, count);
+  PyThread_release_lock(h->lock);
+  Py_END_ALLOW_THREADS if (error) {
+    PyErr_SetString(PyExc_ValueError, "buffers overlap or lack scalar alignment");
+    return nullptr;
+  }
+  Py_RETURN_NONE;
+}
+PyObject *backend(PyObject *, PyObject *capsule) {
+  auto h = static_cast<Handle *>(PyCapsule_GetPointer(capsule, name));
+  return h ? PyUnicode_FromString(wtfft_backend(h->plan)) : nullptr;
+}
+
+PyMethodDef methods[] = {
+    {"create", create, METH_VARARGS, "Create a native CPU FFT plan."},
+    {"execute", execute, METH_VARARGS, "Transform consecutive arrays."},
+    {"backend", backend, METH_O, "Report active kernel family."},
+    {nullptr, nullptr, 0, nullptr}};
+PyModuleDef module = {PyModuleDef_HEAD_INIT,
+                      "_core",
+                      nullptr,
+                      -1,
+                      methods,
+                      nullptr,
+                      nullptr,
+                      nullptr,
+                      nullptr};
+} // namespace
+PyMODINIT_FUNC PyInit__core() {
+  return PyModule_Create(&module);
+}

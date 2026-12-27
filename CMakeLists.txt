@@ -1,0 +1,67 @@
+cmake_minimum_required(VERSION 3.18)
+project(whatthefft VERSION 0.1.0 LANGUAGES CXX)
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+option(WTFFT_AVX2 "Enable runtime-dispatched x86-64 AVX2/FMA kernels" ON)
+option(WTFFT_PYTHON "Build the Python extension" OFF)
+option(WTFFT_TESTS "Build native tests" OFF)
+option(WTFFT_TUNE_NATIVE "Tune instruction scheduling for the build CPU" OFF)
+
+add_library(whatthefft src/api.cpp)
+add_library(whatthefft::whatthefft ALIAS whatthefft)
+target_compile_features(whatthefft PRIVATE cxx_std_17)
+target_include_directories(whatthefft PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+target_compile_definitions(whatthefft PRIVATE WTFFT_BUILD)
+if(BUILD_SHARED_LIBS)
+  target_compile_definitions(whatthefft PUBLIC WTFFT_SHARED)
+endif()
+set_target_properties(whatthefft PROPERTIES POSITION_INDEPENDENT_CODE YES
+    VERSION ${PROJECT_VERSION} SOVERSION 0
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+  target_compile_options(whatthefft PRIVATE -Wall -Wextra -ffp-contract=off)
+  if(WTFFT_TUNE_NATIVE)
+    target_compile_options(whatthefft PRIVATE -mtune=native)
+  endif()
+  if(WTFFT_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"
+      AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm")
+    target_sources(whatthefft PRIVATE src/avx2/double.cpp)
+    target_compile_definitions(whatthefft PRIVATE WTFFT_HAVE_AVX2)
+    set_source_files_properties(src/avx2/double.cpp PROPERTIES COMPILE_OPTIONS
+        "-mavx2;-mfma;-funroll-loops")
+  endif()
+endif()
+
+if(WTFFT_PYTHON OR SKBUILD)
+  find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
+  Python_add_library(_core MODULE WITH_SOABI src/python.cpp)
+  target_link_libraries(_core PRIVATE whatthefft)
+  target_compile_features(_core PRIVATE cxx_std_17)
+  install(TARGETS _core LIBRARY DESTINATION whatthefft)
+endif()
+
+if(NOT SKBUILD)
+  install(TARGETS whatthefft EXPORT whatthefft-targets
+      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  set(config_dir ${CMAKE_INSTALL_LIBDIR}/cmake/whatthefft)
+  install(EXPORT whatthefft-targets FILE whatthefft-config.cmake
+      NAMESPACE whatthefft:: DESTINATION ${config_dir})
+  write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/whatthefft-config-version.cmake"
+      VERSION ${PROJECT_VERSION} COMPATIBILITY SameMinorVersion)
+  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/whatthefft-config-version.cmake"
+      DESTINATION ${config_dir})
+  install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/whatthefft)
+endif()
+
+if(WTFFT_TESTS)
+  enable_language(C)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
