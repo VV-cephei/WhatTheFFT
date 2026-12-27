@@ -112,3 +112,17 @@ def test_edge_cases():
         _core.execute(_core.create((17,), 0, 8, -1, 1.0), shifted, x)
     with pytest.raises(ValueError):
         _core.create((17,), 7, 8, -1, 1.0)
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_strided_frames(dtype):
+    x = np.arange(512, dtype=dtype)
+    plan = wt.Plan(32, dtype=dtype, real=True)
+    for view in (
+        x.real.reshape(-1, 32),
+        x.real[:32][::-1],
+        np.lib.stride_tricks.sliding_window_view(x.real, 32)[::5],
+        np.broadcast_to(x.real[:32], (7, 32)),
+    ):
+        check(plan(view), sp.rfft(view))
+    check(wt.fft(x.reshape(-1, 32)[::-1, ::-2]), sp.fft(x.reshape(-1, 32)[::-1, ::-2]))

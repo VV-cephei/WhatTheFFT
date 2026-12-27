@@ -3,6 +3,7 @@
 #include "whatthefft.h"
 #include <Python.h>
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <new>
@@ -17,6 +18,8 @@ struct Handle {
   int shape[WTFFT_MAX_RANK];
   int itemsize;
   bool real_in, real_out;
+  std::unique_ptr<double[]> row64;
+  std::unique_ptr<float[]> row32;
   ~Handle() {
     if (lock)
       PyThread_free_lock(lock);
@@ -84,7 +87,8 @@ struct View {
       PyBuffer_Release(&buf);
   }
   bool get(PyObject *obj, const Handle &h, bool write) {
-    int flags = PyBUF_C_CONTIGUOUS | PyBUF_FORMAT | (write ? PyBUF_WRITABLE : 0);
+    int flags =
+        PyBUF_FORMAT | (write ? PyBUF_C_CONTIGUOUS | PyBUF_WRITABLE : PyBUF_STRIDES);
     if (PyObject_GetBuffer(obj, &buf, flags))
       return false;
     bool real = write ? h.real_out : h.real_in;
@@ -109,6 +113,54 @@ struct View {
   }
 };
 
+// A sliding-window view or the real component of a complex array has
+// non-unit strides. Gather just one row into the plan, preserving locality
+// and avoiding an input-sized allocation on each call.
+template <class T>
+int strided(Handle &h, const Py_buffer &x, const Py_buffer &y, size_t rows,
+            std::unique_ptr<T[]> &scratch) {
+  const auto stride = x.strides[x.ndim - 1];
+  const auto step = x.ndim == 1 ? 0 : x.strides[0];
+  const auto n = x.shape[x.ndim - 1];
+  const size_t dy = wtfft_output_bytes(h.plan);
+  if (stride != x.itemsize && !scratch) {
+    scratch.reset(new (std::nothrow) T[wtfft_input_bytes(h.plan) / sizeof(T)]);
+    if (!scratch)
+      return ENOMEM;
+  }
+  for (size_t i = 0; i < rows; i++) {
+    const char *p = static_cast<const char *>(x.buf) + Py_ssize_t(i) * step;
+    const void *row = p;
+    if (stride != x.itemsize) {
+      T *a = scratch.get();
+      if (h.real_in) {
+        for (Py_ssize_t k = 0; k < n; k++)
+          std::memcpy(a + k, p + k * stride, sizeof(T));
+      } else {
+        for (Py_ssize_t k = 0; k < n; k++)
+          std::memcpy(a + 2 * k, p + k * stride, 2 * sizeof(T));
+      }
+      row = a;
+    }
+    int err = wtfft_execute(h.plan, row, static_cast<char *>(y.buf) + i * dy);
+    if (err)
+      return err;
+  }
+  return 0;
+}
+bool possible_overlap(const Py_buffer &x, const Py_buffer &y) {
+  auto low = reinterpret_cast<std::uintptr_t>(x.buf), high = low + x.itemsize;
+  for (int i = 0; i < x.ndim; i++) {
+    auto offset = std::uintptr_t(x.shape[i] - 1) * std::uintptr_t(x.strides[i]);
+    if (x.strides[i] < 0)
+      low += offset;
+    else
+      high += offset;
+  }
+  auto dest = reinterpret_cast<std::uintptr_t>(y.buf);
+  return dest < high && low < dest + size_t(y.len);
+}
+
 PyObject *execute(PyObject *, PyObject *args) {
   PyObject *capsule, *src, *dst;
   if (!PyArg_ParseTuple(args, "OOO:execute", &capsule, &src, &dst))
@@ -127,13 +179,25 @@ PyObject *execute(PyObject *, PyObject *args) {
                     "use separate buffers with the same batch count");
     return nullptr;
   }
+  bool gather = count && !PyBuffer_IsContiguous(&x.buf, 'C');
+  if (gather && (h->rank != 1 || x.buf.ndim > 2 || !x.buf.strides ||
+                 possible_overlap(x.buf, y.buf))) {
+    PyErr_SetString(PyExc_ValueError, "invalid or overlapping strided input");
+    return nullptr;
+  }
   // The args tuple owns the capsule until both buffers are released.
   // Wait without the GIL so an in-flight call can finish on another thread.
   int error;
   Py_BEGIN_ALLOW_THREADS PyThread_acquire_lock(h->lock, WAIT_LOCK);
-  error = wtfft_many(h->plan, x.buf.buf, y.buf.buf, count);
+  if (!gather)
+    error = wtfft_many(h->plan, x.buf.buf, y.buf.buf, count);
+  else if (h->itemsize == 8)
+    error = strided(*h, x.buf, y.buf, count, h->row64);
+  else
+    error = strided(*h, x.buf, y.buf, count, h->row32);
   PyThread_release_lock(h->lock);
-  Py_END_ALLOW_THREADS if (error) {
+  Py_END_ALLOW_THREADS if (error == ENOMEM) return PyErr_NoMemory();
+  if (error) {
     PyErr_SetString(PyExc_ValueError, "buffers overlap or lack scalar alignment");
     return nullptr;
   }

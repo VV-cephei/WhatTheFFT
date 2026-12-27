@@ -189,8 +189,10 @@ class Plan:
             raise RuntimeError("plan is closed")
         if self._input_dtype.kind == "f" and np.iscomplexobj(x):
             raise TypeError("a real forward transform requires real input")
-        src = np.asarray(x, dtype=self._input_dtype, order="C")
         rank = len(self._shape)
+        src = np.asarray(x, dtype=self._input_dtype)
+        if (rank != 1 or src.ndim > 2) and not src.flags.c_contiguous:
+            src = np.ascontiguousarray(src)
         if src.shape[-rank:] != self._input_shape:
             raise ValueError(f"expected trailing dimensions {self._input_shape}")
         if not src.flags.aligned:
