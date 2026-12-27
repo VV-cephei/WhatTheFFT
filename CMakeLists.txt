@@ -57,6 +57,19 @@ if(NOT SKBUILD)
       VERSION ${PROJECT_VERSION} COMPATIBILITY SameMinorVersion)
   install(FILES "${CMAKE_CURRENT_BINARY_DIR}/whatthefft-config-version.cmake"
       DESTINATION ${config_dir})
+  if(UNIX)
+    file(RELATIVE_PATH WTFFT_PC_TO_PREFIX
+        "${CMAKE_INSTALL_FULL_LIBDIR}/pkgconfig" "${CMAKE_INSTALL_PREFIX}")
+    set(WTFFT_PC_LIBS "")
+    foreach(lib IN ITEMS stdc++ c++ m)
+      if("${lib}" IN_LIST CMAKE_CXX_IMPLICIT_LINK_LIBRARIES)
+        string(APPEND WTFFT_PC_LIBS " -l${lib}")
+      endif()
+    endforeach()
+    configure_file(cmake/whatthefft.pc.in whatthefft.pc @ONLY)
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/whatthefft.pc"
+            DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
+  endif()
   install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/whatthefft)
 endif()
 

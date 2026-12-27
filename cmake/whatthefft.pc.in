@@ -1,0 +1,11 @@
+prefix=${pcfiledir}/@WTFFT_PC_TO_PREFIX@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: WhatTheFFT
+Description: CPU Fourier transforms with reusable C and C++ plans
+Version: @PROJECT_VERSION@
+URL: https://github.com/VV-cephei/WhatTheFFT
+Libs: -L${libdir} -lwhatthefft
+Libs.private: @WTFFT_PC_LIBS@
+Cflags: -I${includedir}

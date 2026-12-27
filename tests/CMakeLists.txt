@@ -9,3 +9,8 @@ add_executable(test_cpp test_api.cpp)
 target_compile_features(test_cpp PRIVATE cxx_std_17)
 target_link_libraries(test_cpp PRIVATE whatthefft)
 add_test(NAME cpp_api COMMAND test_cpp)
+
+add_executable(test_fftw_adapter test_fftw_adapter.cpp)
+target_compile_features(test_fftw_adapter PRIVATE cxx_std_17)
+target_link_libraries(test_fftw_adapter PRIVATE whatthefft)
+add_test(NAME fftw_source_adapter COMMAND test_fftw_adapter)
