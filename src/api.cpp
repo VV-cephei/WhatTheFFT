@@ -38,31 +38,37 @@ struct wtfft_plan {
 };
 
 namespace wtfft {
-// Gather a small group of neighboring columns at once to amortize cache
-// misses. Only a tile and one output column are live during the pass.
+// Traverse both sides of the transpose in groups of adjacent columns.
+// Offset successive scratch rows by a cache line to avoid set conflicts
+// for power-of-two lengths. The complex kernels allow exact in-place use.
 template <class T> struct Axis {
-  size_t n, stride, block;
+  size_t n, stride, block, pitch;
   KernelPtr<T> kernel;
   Axis(int length, size_t step, int sign)
       : n(length), stride(step),
-        block(std::min(
-            step,
-            std::max(size_t(1), std::min(size_t(32), 65536 / (n * sizeof(T) * 2))))),
+        block(std::min(step, std::clamp(size_t(131072) / (2 * n * sizeof(T)),
+                                        size_t(1), size_t(16)))),
+        pitch(n + 64 / (2 * sizeof(T))),
         kernel(complex_plan<T>(length, sign, T(1))) {}
-  void run(T *data, size_t total, T *tile) {
-    T *result = tile + 2 * n * block;
+  size_t capacity() const { return 2 * block * pitch; }
+  void run(const T *input, T *output, size_t total, T *tile) {
     for (size_t i = 0; i < total; i += n * stride) {
       for (size_t j = 0; j < stride; j += block) {
         size_t b = std::min(block, stride - j);
-        T *p = data + 2 * (i + j);
+        const T *p = input + 2 * (i + j);
+        T *q = output + 2 * (i + j);
         for (size_t k = 0; k < n; k++)
           for (size_t c = 0; c < b; c++)
-            Pair<T>::load(p + 2 * (k * stride + c)).store(tile + 2 * (c * n + k));
+            Pair<T>::load(p + 2 * (k * stride + c))
+                .store(tile + 2 * (c * pitch + k));
         for (size_t c = 0; c < b; c++) {
-          kernel->run(tile + 2 * c * n, result);
-          for (size_t k = 0; k < n; k++)
-            Pair<T>::load(result + 2 * k).store(p + 2 * (k * stride + c));
+          auto *col = tile + 2 * c * pitch;
+          kernel->run(col, col);
         }
+        for (size_t k = 0; k < n; k++)
+          for (size_t c = 0; c < b; c++)
+            Pair<T>::load(tile + 2 * (c * pitch + k))
+                .store(q + 2 * (k * stride + c));
       }
     }
   }
@@ -91,7 +97,7 @@ template <class T> struct Transform final : wtfft_plan {
         continue;
       axes.emplace_back(shape[d], rows * bins, sign);
       auto &axis = axes.back();
-      capacity = std::max(capacity, 2 * axis.n * (axis.block + 1));
+      capacity = std::max(capacity, axis.capacity());
       rows *= shape[d];
     }
     input = rows * in_step * sizeof(T);
@@ -113,13 +119,13 @@ template <class T> struct Transform final : wtfft_plan {
     if (rows == 1)
       return last->run(x, y);
     if (kind == WTFFT_C2R) {
-      T *z = y;
-      if (x != y) {
-        z = spectrum.data();
-        std::copy_n(x, rows * in_step, z);
+      // Gather directly from the caller on the first pass. Writing to
+      // separate storage preserves the input without a full-array copy.
+      T *z = x == y ? y : spectrum.data();
+      for (auto &axis : axes) {
+        axis.run(x, z, rows * bins, tile.data());
+        x = z;
       }
-      for (auto &axis : axes)
-        axis.run(z, rows * bins, tile.data());
       size_t step = src == dst ? in_step : out_step;
       for (size_t i = 0; i < rows; i++)
         last->run(z + i * in_step, y + i * step);
@@ -128,7 +134,7 @@ template <class T> struct Transform final : wtfft_plan {
       for (size_t i = 0; i < rows; i++)
         last->run(x + i * step, y + i * out_step);
       for (auto &axis : axes)
-        axis.run(y, rows * bins, tile.data());
+        axis.run(y, y, rows * bins, tile.data());
     }
   }
 };
