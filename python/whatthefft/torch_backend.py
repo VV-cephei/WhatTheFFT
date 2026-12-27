@@ -1,0 +1,163 @@
+"""Opt in to WhatTheFFT for supported eager torch.fft calls on CPU.
+
+    with WhatTheFFT(strict=True):
+        y = torch.fft.rfft(x)
+
+No global replacement of torch functions. Calls on unsupported devices
+use the original PyTorch implementation unless strict mode is enabled.
+"""
+
+from math import prod
+from operator import index
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torch.overrides import TorchFunctionMode
+
+import whatthefft as _fft
+
+__all__ = ["WhatTheFFT"]
+
+_NAMES = {getattr(torch.fft, name): name for name in _fft.__all__ if "fft" in name}
+_TYPES = {torch.float32, torch.float64, torch.complex64, torch.complex128}
+_DUAL = {
+    None: "forward",
+    "backward": "forward",
+    "ortho": "ortho",
+    "forward": "backward",
+}
+
+
+def _compute(x, shape, inverse, real, norm):
+    dtype = np.float32 if x.dtype in (torch.float32, torch.complex64) else np.float64
+    factory = _fft._cached if prod(shape) <= 2**20 else _fft.Plan
+    plan = factory(shape, dtype=dtype, inverse=inverse, real=real, norm=norm)
+    values = x.detach().resolve_conj().resolve_neg().numpy()
+    return torch.from_numpy(plan(values))
+
+
+def _weight(x, n, factor):
+    # DC and even-length Nyquist have no separate conjugate partner.
+    z = x.clone()
+    z[..., 1 : (n + 1) // 2] *= factor
+    return z
+
+
+class _Transform(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, shape, inverse, real, norm):
+        ctx.spec = (shape, inverse, real, norm)
+        return _compute(x, shape, inverse, real, norm)
+
+    @staticmethod
+    def backward(ctx, grad):
+        shape, inverse, real, norm = ctx.spec
+        if real and not inverse:
+            grad = _weight(grad, shape[-1], 0.5)
+        grad = _Transform.apply(grad, shape, not inverse, real, _DUAL[norm])
+        if real and inverse:
+            grad = _weight(grad, shape[-1], 2)
+        return grad, None, None, None, None
+
+
+def _nd(name, input, s=None, dim=None, norm=None, *, out=None):
+    x = input
+    if (
+        type(x) not in (torch.Tensor, torch.nn.Parameter)
+        or x.device.type != "cpu"
+        or x.dtype not in _TYPES
+        or x.layout != torch.strided
+        or out is not None
+        or norm not in _DUAL
+        or x.is_nested
+        or x.is_conj()
+        and x.is_inference()
+    ):
+        return NotImplemented
+    inverse = name.startswith("i")
+    real = "rfft" in name
+    if real and not inverse and x.is_complex():
+        return NotImplemented
+    sizes = None if s is None else _fft._tuple(s)
+    if dim is None:
+        count = x.ndim if sizes is None else len(sizes)
+        dims = tuple(range(x.ndim - count, x.ndim))
+    else:
+        dims = _fft._tuple(dim)
+    if (
+        not dims
+        or len(dims) > x.ndim
+        or any(d < -x.ndim or d >= x.ndim for d in dims)
+        or (sizes is not None and len(sizes) != len(dims))
+    ):
+        return NotImplemented
+    dims = tuple(d % x.ndim for d in dims)
+    if len(set(dims)) != len(dims):
+        return NotImplemented
+    trailing = tuple(range(x.ndim - len(dims), x.ndim))
+    if dims != trailing:
+        x = x.movedim(dims, trailing)
+    lengths = list(x.shape[-len(dims) :])
+    if real and inverse:
+        lengths[-1] = 2 * (lengths[-1] - 1)
+    if sizes is not None:
+        lengths = [n if n != -1 else old for n, old in zip(sizes, lengths)]
+    shape = tuple(lengths)
+    try:
+        _fft._validate(shape)
+    except ValueError:
+        return NotImplemented
+    if real and inverse:
+        lengths[-1] = lengths[-1] // 2 + 1
+    # Use PyTorch operations for layout changes so autograd also handles
+    # cropped, padded, strided, real and conjugate views correctly.
+    if tuple(lengths) != x.shape[-len(lengths) :]:
+        pad = []
+        for axis, n in enumerate(reversed(lengths), 1):
+            pad.extend((0, n - x.size(-axis)))
+        x = F.pad(x, pad)
+    if (not real or inverse) and not x.is_complex():
+        x = x.to(torch.complex64 if x.dtype == torch.float32 else torch.complex128)
+    if torch.is_grad_enabled() and x.requires_grad:
+        y = _Transform.apply(x, shape, inverse, real, norm)
+    else:
+        y = _compute(x, shape, inverse, real, norm)
+    return y if dims == trailing else y.movedim(trailing, dims)
+
+
+def _one(name, input, n=None, dim=-1, norm=None, *, out=None):
+    if n is not None and index(n) < 1:
+        return NotImplemented
+    s = None if n is None else (index(n),)
+    return _nd(name, input, s, (index(dim),), norm, out=out)
+
+
+class WhatTheFFT(TorchFunctionMode):
+    """Scope eager CPU FFT dispatch to a with block.
+
+    Set strict=True to reject unsupported arguments for the twelve wrapped
+    transforms. The calls counter records successful forward dispatches.
+    """
+
+    def __init__(self, *, strict=False):
+        super().__init__()
+        self.strict = strict
+        self.calls = 0
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        kwargs = {} if kwargs is None else kwargs
+        name = _NAMES.get(func)
+        if name is not None:
+            if name.endswith(("2", "n")):
+                if name.endswith("2") and len(args) < 3 and "dim" not in kwargs:
+                    kwargs = dict(kwargs, dim=(-2, -1))
+                value = _nd(name, *args, **kwargs)
+            else:
+                value = _one(name, *args, **kwargs)
+            if value is not NotImplemented:
+                self.calls += 1
+                return value
+            if self.strict:
+                raise NotImplementedError(f"unsupported torch.fft.{name} call")
+        return func(*args, **kwargs)

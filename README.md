@@ -40,6 +40,18 @@ with scipy_fft.set_backend(scipy_backend, only=True):
 
 The [SciPy context manager](https://docs.scipy.org/doc/scipy/reference/generated/scipy.fft.set_backend.html) scopes the change. Use `only=True` to detect unsupported calls during testing. Omit it to allow fallback for routines such as DCT, multi-worker requests, external plans and extended precision.
 
+### Use it in PyTorch
+
+```python
+import torch
+from whatthefft.torch_backend import WhatTheFFT
+
+with WhatTheFFT(strict=True):
+    spectrum = torch.fft.rfft(torch.randn(32, 1024))
+```
+
+The [PyTorch adapter](integrations/pytorch) supports eager CPU transforms and reverse-mode gradients. The [SciPy integration guide](integrations/scipy) includes a signal-processing example.
+
 ## Build the native library
 
 ```sh
@@ -68,6 +80,6 @@ The [C API](include/whatthefft.h) includes batched and in-place transforms. The 
 
 ## Status
 
-Early development. The SciPy backend is opt-in. Treat performance as specific to the CPU, size, precision and workload. An arithmetic operation count alone does not predict execution time.
+Early development. The SciPy and PyTorch integrations are opt-in. Treat performance as specific to the CPU, size, precision and workload. An arithmetic operation count alone does not predict execution time.
 
 See [contributing and testing](CONTRIBUTING.md). The [license](LICENSE) allows redistribution and commercial use without an attribution condition. External programs and optional dependencies retain their own licenses.
