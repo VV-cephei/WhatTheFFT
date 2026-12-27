@@ -1,0 +1,7 @@
+# FFmpeg CPU transforms
+
+Use the [paired build instructions](..) with host `ffmpeg` and a Git checkout of FFmpeg. Install a C compiler, Make, NASM and pkg-config. The local [patch](opt-in.patch) adds `--enable-libwhatthefft`. For a custom build, put the WhatTheFFT installation's `lib/pkgconfig` in `PKG_CONFIG_PATH` before running configure. Leave the option off to use the upstream implementation.
+
+The [AVTX interface](https://github.com/FFmpeg/FFmpeg/blob/2a8e9696197fb26ffe37b5d9107623898172b33c/libavutil/tx.h) receives aligned, out-of-place CPU FFT and even RDFT calls with contiguous samples, float or double, and lengths 256 through 1,048,576. The real transform uses the caller's scale. The codelet declines subplans with permutation options, unaligned and in-place requests. Other transforms, including MDCT, keep the existing selection mechanism. The integration does not change codec APIs.
+
+The helper builds two small CLI configurations and two shared libavutil builds. [check_tx.py](check_tx.py) compares both directions with NumPy and checks guard areas. Stock `ENOSYS` cases are reported separately and never counted as timing wins. [compare.py](compare.py) verifies dispatch in FFmpeg's debug output, compares the PCM and times single-threaded `afftdn` and float/double `afir` on seeded one-minute audio. Command startup and file reads are included. The additional run changes the sample rate from 48 kHz to 44.1 kHz and the impulse from 16,384 to 7,919 samples. Filter partition size stays fixed.

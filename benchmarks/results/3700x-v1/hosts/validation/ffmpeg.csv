@@ -1,0 +1,4 @@
+task,rate,impulse,seconds,pairs,stock_ms,wtfft_ms,paired_ratio,relative_l2
+afftdn,44100,0,60,12,287.2813,271.8803,0.94666,1.1786e-07
+afir-float,44100,7919,60,12,53.2544,44.868,0.85205,2.777e-07
+afir-double,44100,7919,60,12,102.0946,72.6615,0.71199,0

@@ -1,0 +1,10 @@
+diff --git a/modules/juce_dsp/juce_dsp.cpp b/modules/juce_dsp/juce_dsp.cpp
+index a4561b4..2478555 100644
+--- a/modules/juce_dsp/juce_dsp.cpp
++++ b/modules/juce_dsp/juce_dsp.cpp
+@@ -81,2 +81,5 @@
+ #include "frequency/juce_FFT.cpp"
++#if defined (JUCE_DSP_USE_WHATTHEFFT) && JUCE_DSP_USE_WHATTHEFFT
++ #include <whatthefft/juce_engine.hpp>
++#endif
+ #include "frequency/juce_Convolution.cpp"

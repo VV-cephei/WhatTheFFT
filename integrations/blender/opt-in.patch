@@ -1,0 +1,33 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e9788ea..ba6e646 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -436,2 +436,3 @@ option(WITH_MOD_REMESH "Enable Remesh Modifier" ON)
+ option(WITH_MOD_OCEANSIM "Enable Ocean Modifier" ON)
++option(WITH_OCEAN_WHATTHEFFT "Use WhatTheFFT for ocean simulation transforms" OFF)
+ 
+diff --git a/source/blender/blenkernel/CMakeLists.txt b/source/blender/blenkernel/CMakeLists.txt
+index c0203fc..25b5e9d 100644
+--- a/source/blender/blenkernel/CMakeLists.txt
++++ b/source/blender/blenkernel/CMakeLists.txt
+@@ -741,2 +741,7 @@ if(WITH_MOD_OCEANSIM)
+   add_definitions(-DWITH_OCEANSIM)
++  if(WITH_OCEAN_WHATTHEFFT)
++    find_package(whatthefft 0.1 CONFIG REQUIRED)
++    list(APPEND LIB PRIVATE whatthefft::whatthefft)
++    add_definitions(-DWITH_OCEAN_WHATTHEFFT)
++  endif()
+ endif()
+diff --git a/source/blender/blenkernel/intern/ocean_intern.h b/source/blender/blenkernel/intern/ocean_intern.h
+index fdfe4bd..8555046 100644
+--- a/source/blender/blenkernel/intern/ocean_intern.h
++++ b/source/blender/blenkernel/intern/ocean_intern.h
+@@ -12,3 +12,7 @@
+ #  include "BLI_threads.hh"
+-#  include "fftw3.h"
++#  ifdef WITH_OCEAN_WHATTHEFFT
++#    include <whatthefft/compat/fftw3.h>
++#  else
++#    include "fftw3.h"
++#  endif
+ #endif

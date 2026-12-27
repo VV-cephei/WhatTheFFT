@@ -1,0 +1,39 @@
+diff --git a/au3/libraries/au3-fft/CMakeLists.txt b/au3/libraries/au3-fft/CMakeLists.txt
+index 244316f..175595f 100644
+--- a/au3/libraries/au3-fft/CMakeLists.txt
++++ b/au3/libraries/au3-fft/CMakeLists.txt
+@@ -36 +36,8 @@ audacity_library( ${TARGET} "${SOURCES}" "${LIBRARIES}"
+ )
++
++option(AU3_USE_WHATTHEFFT "Use WhatTheFFT in RealFFTf" OFF)
++if(AU3_USE_WHATTHEFFT)
++   find_package(whatthefft 0.1 CONFIG REQUIRED)
++   target_link_libraries(${TARGET} PRIVATE whatthefft::whatthefft)
++   target_compile_definitions(${TARGET} PRIVATE AU3_USE_WHATTHEFFT=1)
++endif()
+diff --git a/au3/libraries/au3-fft/RealFFTf.cpp b/au3/libraries/au3-fft/RealFFTf.cpp
+index 5d9eb29..307d83f 100644
+--- a/au3/libraries/au3-fft/RealFFTf.cpp
++++ b/au3/libraries/au3-fft/RealFFTf.cpp
+@@ -39,2 +39,5 @@
+ #include "RealFFTf.h"
++#if AU3_USE_WHATTHEFFT
++#include <whatthefft/audacity.hpp>
++#endif
+ 
+@@ -157,2 +160,7 @@ void RealFFTf(fft_type* buffer, const FFTParam* h)
+ {
++#if AU3_USE_WHATTHEFFT
++    if (whatthefft::audacity::transform(buffer, h->Points, h->BitReversed.get(), false)) {
++        return;
++    }
++#endif
+     fft_type* A, * B;
+@@ -258,2 +266,7 @@ void InverseRealFFTf(fft_type* buffer, const FFTParam* h)
+ {
++#if AU3_USE_WHATTHEFFT
++    if (whatthefft::audacity::transform(buffer, h->Points, h->BitReversed.get(), true)) {
++        return;
++    }
++#endif
+     fft_type* A, * B;

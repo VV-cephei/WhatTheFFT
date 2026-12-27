@@ -1,0 +1,10 @@
+{
+  "ffmpeg":   {"upstream": "FFmpeg/FFmpeg",         "branch": "master",  "commit": "2a8e9696197fb26ffe37b5d9107623898172b33c", "option": "--enable-libwhatthefft"},
+  "gnuradio": {"upstream": "gnuradio/gnuradio",     "branch": "main",    "commit": "ebfc0b06f4d3026565581c2e347ea56a1d6eea82", "option": "-DGR_FFT_WHATTHEFFT=ON"},
+  "lammps":   {"upstream": "lammps/lammps",         "branch": "develop", "commit": "bb1f1322e69549e053da895e7c820f7c0a08a9a5", "option": "-DFFT=WHATTHEFFT"},
+  "juce":     {"upstream": "juce-framework/JUCE",   "branch": "master",  "commit": "2c30378c68f3a28774cb91b27bd2321992767d96", "option": "JUCE_DSP_USE_WHATTHEFFT=1"},
+  "audacity": {"upstream": "audacity/audacity",     "branch": "master",  "commit": "f29cf3d9220dcf8fd053c54064fdd70976bc57d9", "option": "-DAU3_USE_WHATTHEFFT=ON"},
+  "blender":  {"upstream": "blender/blender",       "branch": "main",    "commit": "322b32c6356a3eb85a78b3a3d7151f6478610f55", "option": "-DWITH_OCEAN_WHATTHEFFT=ON"},
+  "opencv":   {"upstream": "opencv/opencv",         "branch": "5.x",     "commit": "16f4c7aef1524cb38dd9cfea8b82167116d648d0", "option": "-DOpenCV_HAL=WhatTheFFTHAL"},
+  "flint":    {"upstream": "flintlib/flint",        "branch": "main",    "commit": "a3fa7903be705bb7b54962c4e1940d8faab849ea", "option": "whatthefft_gr.h"}
+}

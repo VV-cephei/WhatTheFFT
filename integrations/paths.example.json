@@ -1,0 +1,11 @@
+{
+  "ffmpeg": ["ffmpeg/stock/ffmpeg", "ffmpeg/opt/ffmpeg"],
+  "avutil": ["ffmpeg/stock/avtx/libavutil/libavutil.so", "ffmpeg/opt/avtx/libavutil/libavutil.so"],
+  "gnuradio": ["gnuradio/stock/run", "gnuradio/opt/run"],
+  "lammps": ["lammps/stock/lmp", "lammps/opt/lmp"],
+  "opencv": ["opencv/stock/probe", "opencv/opt/probe"],
+  "juce": ["juce/stock/probe", "juce/opt/probe"],
+  "flint": ["flint/probe"],
+  "audacity": ["audacity/stock/probe", "audacity/opt/probe"],
+  "blender": ["blender/stock/probe", "blender/opt/probe"]
+}

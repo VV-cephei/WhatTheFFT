@@ -4,6 +4,7 @@ import argparse
 import csv
 import platform
 import statistics
+from pathlib import Path
 import sys
 from contextlib import nullcontext
 from time import perf_counter_ns
@@ -52,7 +53,7 @@ def print_row(row):
     sys.stdout.flush()
 
 
-def scipy_cases(blocks):
+def scipy_cases(blocks, lengths):
     import scipy
     from scipy import fft, signal
     from whatthefft import scipy_backend
@@ -64,12 +65,38 @@ def scipy_cases(blocks):
         return fft.set_backend(scipy_backend, only=True)
 
     def check(a, b):
-        assert a.shape == b.shape and a.dtype == b.dtype
+        if a.shape != b.shape or a.dtype != b.dtype:
+            raise ValueError("output shape or dtype mismatch")
         rel = np.linalg.norm((a - b).ravel()) / np.linalg.norm(b.ravel())
-        assert rel < 2e-5 if b.real.dtype == np.float32 else rel < 1e-11
+        if not rel < (2e-5 if b.real.dtype == np.float32 else 1e-11):
+            raise ArithmeticError(f"relative L2 error {rel:g}")
         return rel
 
     for typ in (np.float32, np.float64):
+        if lengths:
+            for n in lengths:
+                x = rng.normal(size=(32, n)).astype(typ)
+                h = fft.rfft(rng.normal(size=n).astype(typ))
+                compare("scipy", "rfft", x, lambda: fft.rfft(x), scope, check, blocks)
+                compare(
+                    "scipy",
+                    "circular-conv",
+                    x,
+                    lambda: fft.irfft(fft.rfft(x) * h, n=n),
+                    scope,
+                    check,
+                    blocks,
+                )
+                compare(
+                    "scipy",
+                    "welch",
+                    x,
+                    lambda: signal.welch(x.ravel(), fs=48000, nperseg=n)[1],
+                    scope,
+                    check,
+                    blocks,
+                )
+            continue
         x = rng.normal(size=2**17).astype(typ)
         kernel = rng.normal(size=1024).astype(typ)
         for name, fn in [
@@ -87,7 +114,7 @@ def scipy_cases(blocks):
         compare("scipy", "fft", c, lambda: fft.fft(c), scope, check, blocks)
 
 
-def torch_cases(blocks):
+def torch_cases(blocks, lengths):
     import torch
     from whatthefft.torch_backend import WhatTheFFT
 
@@ -101,13 +128,51 @@ def torch_cases(blocks):
         return WhatTheFFT(strict=True)
 
     def check(a, b):
-        assert a.shape == b.shape and a.dtype == b.dtype
+        if a.shape != b.shape or a.dtype != b.dtype:
+            raise ValueError("output shape or dtype mismatch")
         rel = float(torch.linalg.vector_norm(a - b) / torch.linalg.vector_norm(b))
-        assert rel < 2e-5 if b.real.dtype == torch.float32 else rel < 1e-11
+        if not rel < (2e-5 if b.real.dtype == torch.float32 else 1e-11):
+            raise ArithmeticError(f"relative L2 error {rel:g}")
         return rel
 
     with torch.inference_mode():
         for typ in (torch.float32, torch.float64):
+            if lengths:
+                for n in lengths:
+                    x = torch.randn(32, n, dtype=typ, generator=generator)
+                    h = torch.fft.rfft(torch.randn(n, dtype=typ, generator=generator))
+                    compare(
+                        "torch",
+                        "rfft",
+                        x,
+                        lambda: torch.fft.rfft(x),
+                        scope,
+                        check,
+                        blocks,
+                    )
+                    compare(
+                        "torch",
+                        "circular-conv",
+                        x,
+                        lambda: torch.fft.irfft(torch.fft.rfft(x) * h, n=n),
+                        scope,
+                        check,
+                        blocks,
+                    )
+                    y = torch.randn(2, 3, 35, n, dtype=typ, generator=generator)
+                    mask = torch.randn(
+                        3, 35, n // 2 + 1, dtype=typ, generator=generator
+                    )
+                    compare(
+                        "torch",
+                        "spectral-filter",
+                        y,
+                        lambda: torch.fft.irfft2(torch.fft.rfft2(y) * mask, s=(35, n)),
+                        scope,
+                        check,
+                        blocks,
+                    )
+                continue
             for n in (1024, 8192):
                 x = torch.randn(64, n, dtype=typ, generator=generator)
                 compare(
@@ -147,7 +212,18 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--host", choices=["scipy", "torch", "both"], default="both")
     p.add_argument("--blocks", type=int, default=20)
+    p.add_argument(
+        "--holdout", type=Path, help="validate lengths below 1024 in a holdout.csv file"
+    )
     args = p.parse_args()
+    lengths = []
+    if args.holdout:
+        with args.holdout.open() as manifest:
+            lengths = [
+                int(r["n"]) for r in csv.DictReader(manifest) if int(r["n"]) < 1024
+            ]
+        if not lengths:
+            p.error("empty validation set")
     if args.blocks < 2 or args.blocks % 2:
         p.error("use an even number of blocks >= 2")
     print(f"# Python {platform.python_version()}, NumPy {np.__version__}")
@@ -166,6 +242,6 @@ if __name__ == "__main__":
         ]
     )
     if args.host != "torch":
-        scipy_cases(args.blocks)
+        scipy_cases(args.blocks, lengths)
     if args.host != "scipy":
-        torch_cases(args.blocks)
+        torch_cases(args.blocks, lengths)

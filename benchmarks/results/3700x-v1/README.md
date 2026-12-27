@@ -1,0 +1,18 @@
+# First ten-host CPU run
+
+[Scorecard](SCORECARD.md) · [Native timings](native) · [Host timings](hosts) · [Selected lengths](holdout.csv) · [Independent accuracy](accuracy.csv)
+
+The performance question is whether an opt-in CPU path reduces time for a representative operation. Each row compares corresponding work in the same process or a pair of builds on the same machine. These numbers describe the tested paths. The OpenCV and FLINT comparisons in particular depend strongly on backend and data type.
+
+## Frozen baseline
+
+- The numerical core is commit `21f1f93937be561144a73eb31f9f51d292c4f98a`. The public host harness and adapter headers accompany this report. Linux x86-64, AMD Ryzen 7 3700X, GCC 11.4, CMake Release. The native library has CPU tuning and runtime AVX2/FMA dispatch. Native CSV headers include the shared object hash. Python uses the same sources via a statically linked extension with default tuning.
+- Benchmarks ran sequentially, pinned to logical CPU 3. Open MPI controls placement for two ranks. This was a shared desktop with normal background activity. No cross-machine or energy measurement is implied.
+- FFTW 3.3.8 with SSE2/AVX and MEASURE, Intel oneMKL 2026.3 sequential LP64 and PocketFFT `2b80f5e8f323e5c5f5aa8f4f579265d9c364728d` with a one-entry plan cache are native references. The metric is execution time of a reused plan for a forward unnormalized transform. Each case uses 72 order-balanced blocks and 5 or 16 numerical checks.
+- The draw used the first eight hexadecimal digits of the frozen core commit as seed 569506105. Sampling was fixed before the additional timings. These sizes become development data for subsequent optimization. The host Python, GNU Radio, OpenCV, FLINT and Blender runs use the 12 selected lengths below 1,024. Other hosts have API-specific workload changes or power-of-two constraints.
+- [Python 3.10.12, NumPy 1.26.4, SciPy 1.15.3 and PyTorch 2.11.0+cpu](hosts/standard) were measured in 24 alternating blocks. Context entry, planning and input preparation are outside the interval. Dispatch, output creation, array conversions and application operations are included.
+- See [pinned native host revisions](../../../integrations/targets.json) and [build details](../../../integrations). Comparisons use four alternating process pairs for the C++ probes, 12 pairs for CLI audio, six pairs per PPPM grid and rank count, and 16 pairs for the FLINT caller. JUCE's fallback was built with native tuning and fast complex arithmetic on both sides. The Blender probe used GCC 15.2 and a synchronous scheduler. OpenCV used the core CPU path without IPP or OpenCL.
+- FFmpeg matched NumPy in all 216 candidate AVTX cases. The stock build reported four unsupported 978-point real cases, excluded from timing comparisons. FLINT's automatic planner declined two standard and ten additional lengths. Those comparisons use its explicit mixed-radix plan, marked in the CSV. No exact arithmetic path changed.
+- The [host logs](hosts) include output checks. Maximum discrepancy over 784 [reference comparisons](accuracy.csv) was 3.37e-7 in single precision and 9.69e-16 in double precision, expressed as upper bounds on relative L2 error. The SciPy reference used a 64-bit significand. The native ABI sweep passed 19,200 cases through 2^22, 19,176 portable cases through 2^19 and 19,168 AddressSanitizer/UndefinedBehaviorSanitizer cases through 2^18, each in both buffer modes. The Python suite passed 273 tests.
+
+Run `python benchmarks/report.py benchmarks/results/3700x-v1` to regenerate the scorecard. The [benchmark guide](../../README.md) explains trial counts and the paired estimator. A small timing difference can change sign on a repeat run. The sample counts do not weight projects equally.

@@ -2,7 +2,9 @@
 
 **Fourier transforms for C, C++ and Python.** One CPU thread per plan, reusable workspace, and no FFT library dependencies. Released under [0BSD](LICENSE).
 
-WhatTheFFT computes real and complex FFTs in single or double precision. It supports batches, multiple dimensions, powers of two, mixed radices and prime lengths. On x86-64 with AVX2 and FMA, optimized kernels cover powers of two and many lengths built from factors 2, 3, 5 and 7. Other sizes and CPUs have a portable C++17 path.
+WhatTheFFT computes real and complex FFTs in single or double precision. It supports batches, multiple dimensions, powers of two, mixed radices and prime lengths. On x86-64 with AVX2 and FMA, optimized kernels cover powers of two and many lengths built from factors 2, 3, 5, 7, 11 and 13. Other sizes and CPUs have a portable C++17 path.
+
+[Try one of ten host integrations](integrations) · [CPU benchmark results](benchmarks/results/3700x-v1/SCORECARD.md) · [API and memory layout](docs/api.md)
 
 ## Try it with Python
 
@@ -78,8 +80,20 @@ int main() {
 
 The [C API](include/whatthefft.h) includes batched and in-place transforms. The [C++ wrapper](include/whatthefft.hpp) owns the same plans. See [the transform contract](docs/api.md) for normalization, dimensions, memory and concurrency.
 
-## Status
+## Integration status
 
-Early development. The SciPy and PyTorch integrations are opt-in. Treat performance as specific to the CPU, size, precision and workload. An arithmetic operation count alone does not predict execution time.
+| Use case | Opt-in integration |
+|---|---|
+| Scoped Python calls | [SciPy](integrations/scipy), [PyTorch](integrations/pytorch) |
+| External plugin or caller header | [OpenCV](integrations/opencv), [FLINT approximate complex DFT](integrations/flint) |
+| Local build with a small, reversible patch | [FFmpeg](integrations/ffmpeg), [GNU Radio](integrations/gnuradio), [LAMMPS](integrations/lammps), [JUCE](integrations/juce), [Audacity](integrations/audacity), [Blender Ocean](integrations/blender) |
+
+All ten adapters are experimental. Each [integration guide](integrations) describes coverage, limitations and rollback. Installing this library leaves the original applications unchanged.
+
+## Performance
+
+The [first Ryzen 7 3700X run](benchmarks/results/3700x-v1) found lower time in **552 of 608 project workloads**. Of those 608 cases, 524 improved by more than 5%, 43 were within 5%, and 41 regressed by more than 5%. The comparisons cover specific CPU operations, including a single-worker ocean harness and an approximate FLINT DFT. They do not establish full-application speedups.
+
+In the [516-case native comparison](benchmarks/results/3700x-v1/SCORECARD.md), WhatTheFFT beat FFTW in 382 cases, MKL in 502, PocketFFT in 441 and all three in 320. See [how to reproduce the measurements](benchmarks). Treat performance as specific to the CPU, size, precision and workload. An arithmetic operation count alone does not predict execution time.
 
 See [contributing and testing](CONTRIBUTING.md). The [license](LICENSE) allows redistribution and commercial use without an attribution condition. External programs and optional dependencies retain their own licenses.

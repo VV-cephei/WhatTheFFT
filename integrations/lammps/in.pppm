@@ -1,0 +1,27 @@
+# Neutral perturbed lattice. Override grid, steps and forces with -var.
+variable grid index 64
+variable steps index 20
+variable forces index forces.txt
+units lj
+atom_style charge
+boundary p p p
+lattice sc 0.25
+region cube block 0 10 0 10 0 10 units lattice
+create_box 1 cube
+create_atoms 1 box
+mass 1 1.0
+set type 1 charge 1.0
+group negative id 1:1000:2
+set group negative charge -1.0
+displace_atoms all random 0.12 0.12 0.12 12792 units box
+pair_style lj/cut/coul/long 2.5
+pair_coeff 1 1 1.0 1.0
+kspace_style pppm 1.0e-5
+kspace_modify mesh ${grid} ${grid} ${grid}
+timestep 0.001
+fix integrate all nve
+thermo_style custom step atoms pe ke etotal press
+thermo_modify format float %.16g
+thermo 10
+run ${steps}
+write_dump all custom ${forces} id fx fy fz modify sort id format float %.17g

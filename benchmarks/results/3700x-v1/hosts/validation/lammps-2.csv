@@ -1,0 +1,2 @@
+ranks,grid,steps,pairs,max_force_error,fftw_loop_s,wtfft_loop_s,fftw_kspace_s,wtfft_kspace_s,paired_loop_ratio
+2,60,20,6,7.772e-16,0.1740675,0.163122,0.171055,0.15986,0.94002

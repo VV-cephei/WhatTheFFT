@@ -1,0 +1,54 @@
+diff --git a/cmake/Modules/Packages/KSPACE.cmake b/cmake/Modules/Packages/KSPACE.cmake
+index fe8f553..081ebff 100644
+--- a/cmake/Modules/Packages/KSPACE.cmake
++++ b/cmake/Modules/Packages/KSPACE.cmake
+@@ -12,3 +12,3 @@ else()
+ endif()
+-set(FFT_VALUES KISS FFTW3 MKL NVPL)
++set(FFT_VALUES KISS FFTW3 MKL NVPL WHATTHEFFT)
+ set_property(CACHE FFT PROPERTY STRINGS ${FFT_VALUES})
+@@ -35,2 +35,6 @@ if(FFT STREQUAL "FFTW3")
+   endif()
++elseif(FFT STREQUAL "WHATTHEFFT")
++  find_package(whatthefft 0.1 CONFIG REQUIRED)
++  target_compile_definitions(lammps PRIVATE FFT_FFTW3 FFT_WHATTHEFFT)
++  target_link_libraries(lammps PRIVATE whatthefft::whatthefft)
+ elseif(FFT STREQUAL "MKL")
+diff --git a/src/KSPACE/fft3d.h b/src/KSPACE/fft3d.h
+index 28c4345..b8a404d 100644
+--- a/src/KSPACE/fft3d.h
++++ b/src/KSPACE/fft3d.h
+@@ -29,3 +29,7 @@ using FFT_DATA = MKL_Complex8;
+ #elif defined(FFT_FFTW3)
++#ifdef FFT_WHATTHEFFT
++#include <whatthefft/compat/fftw3.h>
++#else
+ #include "fftw3.h"
++#endif
+ using FFT_DATA = fftwf_complex;
+@@ -68,3 +72,7 @@ using FFT_DATA = MKL_Complex16;
+ #elif defined(FFT_FFTW3)
++#ifdef FFT_WHATTHEFFT
++#include <whatthefft/compat/fftw3.h>
++#else
+ #include "fftw3.h"
++#endif
+ using FFT_DATA = fftw_complex;
+diff --git a/src/info.cpp b/src/info.cpp
+index d88797f..9fc94da 100644
+--- a/src/info.cpp
++++ b/src/info.cpp
+@@ -1298,2 +1298,4 @@ std::string Info::get_fft_info()
+ #endif
++#elif defined(FFT_WHATTHEFFT)
++  fft_info += "FFT library = WhatTheFFT\n";
+ #elif defined(FFT_FFTW3)
+diff --git a/src/lmpfftsettings.h b/src/lmpfftsettings.h
+index 65942cc..9aa1a2a 100644
+--- a/src/lmpfftsettings.h
++++ b/src/lmpfftsettings.h
+@@ -45,2 +45,4 @@
+ #endif
++#elif defined(FFT_WHATTHEFFT)
++#define LMP_FFT_LIB "WhatTheFFT"
+ #elif defined(FFT_FFTW3)

@@ -17,3 +17,25 @@ Outputs go to `benchmarks/runs` by default. Choose an empty `BENCH_DIR` to retai
 - Before timing, compare every implementation with FFTW on impulses, constants and seeded random arrays. Reject changed inputs or excessive relative L2 error. The reported error is the maximum per row over all trials. Agreement with FFTW is a cross-check, not an independent high-precision reference.
 - Each cycle includes all 24 execution orders once, shuffled. Three cycles give 72 paired blocks. Repetition count is calibrated from the slowest implementation. Values in `*_ns` are median nanoseconds **per transform**. The `vs_*` columns are median paired WhatTheFFT time divided by competitor time. Below one favors WhatTheFFT. `wins_*` counts individual paired blocks.
 - Timing variation and planning choices can flip close results. Rerun on the intended host with its actual shapes and batch sizes.
+
+## Full comparison and independent sizes
+
+Use a release build on an idle machine. The scripts use Python 3.10 or newer and the Linux command-line tools. Set vendor prefixes as above. Install WhatTheFFT, NumPy, SciPy and mpmath in a virtual environment for the accuracy check. The script requires `long double` with more than 53 significand bits.
+
+```sh
+run="$PWD/build/results"
+mkdir -p "$run"
+CPU=3 BENCH_DIR="$run/native" SEED=569506105 bash benchmarks/suite.sh
+cp "$run/native/holdout.csv" "$run/holdout.csv"
+python benchmarks/accuracy.py --max-power 22 \
+  --lengths $(awk -F, 'NR>1 {print $1}' "$run/holdout.csv") > "$run/accuracy.csv"
+python benchmarks/report.py "$run" --native-only
+```
+
+The standard grid is 19 powers of two from 16 through 4,194,304 and 14 other lengths in four formats. A second grid uses a seeded draw of 60 non-powers of two outside the development list. The draw includes two lengths in each of five logarithmic ranges for each of six disjoint factor families. These cover even 2/3/5-smooth numbers, odd 3/5/7-smooth numbers, even multiples of 7, factors 11 or 13, larger factors in composites and primes. All 60 are timed at batch one. The 36 below 16,384 also run at batch eight. This distribution deliberately tests difficult lengths. It does not estimate the frequency of shapes in applications.
+
+The accuracy sweep records relative L2 and absolute RMS error. It uses an 80-decimal-digit direct DFT for small cases and SciPy extended precision for larger ones. Input values include seeded random data and cancellation-heavy sequences. Independent reference calculations are never timed.
+
+For project tests install PyTorch and follow the [build and validation guide](../integrations). Use `--output "$run/hosts" --holdout "$run/holdout.csv"` in the host runner. Generate a combined Markdown report with `python benchmarks/report.py "$run"`. The report requires complete case grids and the full sample counts. It rejects duplicate cases, nonpositive ratios and missing rows. The [first CPU run](results/3700x-v1) includes the data and environment.
+
+Treat any validation case used to tune later builds as a regression test. Keep the original list for direct comparisons and draw a new disjoint set before assessing generalization.

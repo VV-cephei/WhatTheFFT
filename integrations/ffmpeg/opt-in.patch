@@ -1,0 +1,95 @@
+diff --git a/configure b/configure
+index b59102c..9d73970 100755
+--- a/configure
++++ b/configure
+@@ -321,2 +321,3 @@ External library support:
+                            for dash and imf demuxing support [no]
++  --enable-libwhatthefft    enable WhatTheFFT for CPU FFT and RDFT [no]
+   --enable-libzimg         enable z.lib, needed for zscale filter [no]
+@@ -2139,2 +2140,3 @@ EXTERNAL_LIBRARY_LIST="
+     libxml2
++    libwhatthefft
+     libzimg
+@@ -4397,3 +4399,3 @@ avcodec_extralibs="pthreads_extralibs iconv_extralibs dxva2_extralibs liblcevc_d
+ avfilter_extralibs="pthreads_extralibs"
+-avutil_extralibs="d3d11va_extralibs d3d12va_extralibs mediacodec_extralibs nanosleep_extralibs pthreads_extralibs vaapi_drm_extralibs vaapi_x11_extralibs vaapi_win32_extralibs vdpau_x11_extralibs"
++avutil_extralibs="libwhatthefft_extralibs d3d11va_extralibs d3d12va_extralibs mediacodec_extralibs nanosleep_extralibs pthreads_extralibs vaapi_drm_extralibs vaapi_x11_extralibs vaapi_win32_extralibs vdpau_x11_extralibs"
+ 
+@@ -7514,2 +7516,3 @@ enabled libxeveb          && require_pkg_config libxeveb "xeveb >= 0.5.1" "xeve.
+ enabled libxvid           && require libxvid xvid.h xvid_global -lxvidcore
++enabled libwhatthefft     && require_pkg_config libwhatthefft "whatthefft >= 0.1" whatthefft.h wtfft_create
+ enabled libzimg           && require_pkg_config libzimg "zimg >= 2.7.0" zimg.h zimg_get_api_version
+diff --git a/libavutil/tx.c b/libavutil/tx.c
+index 05c132a..6dc319f 100644
+--- a/libavutil/tx.c
++++ b/libavutil/tx.c
+@@ -338,2 +338,63 @@ static const FFTXCodelet * const ff_tx_null_list[] = {
+ 
++#if CONFIG_LIBWHATTHEFFT
++#include <whatthefft.h>
++
++static av_cold int whatthefft_init(AVTXContext *s, const FFTXCodelet *cd,
++                                   uint64_t flags, FFTXCodeletOptions *opts,
++                                   int len, int inv, const void *scale)
++{
++    const int single = s->type == AV_TX_FLOAT_FFT || s->type == AV_TX_FLOAT_RDFT;
++    const int real = TYPE_IS(RDFT, s->type);
++    const double factor = !real || !scale ? 1.0 :
++                          single ? *(const float *)scale : *(const double *)scale;
++    wtfft_kind kind = real ? (inv ? WTFFT_C2R : WTFFT_R2C) : WTFFT_C2C;
++
++    if (opts || (flags & (AV_TX_UNALIGNED | AV_TX_INPLACE)) || (real && (len & 1)))
++        return AVERROR(ENOSYS);
++    s->opaque = wtfft_create(len, kind, single ? WTFFT_F32 : WTFFT_F64,
++                             inv ? WTFFT_BACKWARD : WTFFT_FORWARD, factor);
++    if (!s->opaque)
++        return AVERROR(ENOSYS);
++    return 0;
++}
++
++static av_cold int whatthefft_uninit(AVTXContext *s)
++{
++    wtfft_destroy(s->opaque);
++    s->opaque = NULL;
++    return 0;
++}
++
++static void whatthefft_run(AVTXContext *s, void *out, void *in, ptrdiff_t stride)
++{
++    int ret = wtfft_execute(s->opaque, in, out);
++    av_assert0(!ret);
++}
++
++#define WHATTHEFFT_CODELET(name_, type_)                                    \
++    static const FFTXCodelet name_ = {                                      \
++        .name       = NULL_IF_CONFIG_SMALL(#name_),                         \
++        .function   = whatthefft_run,                                       \
++        .type       = type_,                                                \
++        .flags      = FF_TX_ALIGNED | FF_TX_OUT_OF_PLACE,                  \
++        .factors    = { TX_FACTOR_ANY },                                    \
++        .nb_factors = 1,                                                    \
++        .min_len    = 256,                                                  \
++        .max_len    = 1048576,                                              \
++        .init       = whatthefft_init,                                      \
++        .uninit     = whatthefft_uninit,                                    \
++        .prio       = FF_TX_PRIO_MAX,                                       \
++    }
++
++WHATTHEFFT_CODELET(whatthefft_float,       AV_TX_FLOAT_FFT);
++WHATTHEFFT_CODELET(whatthefft_double,      AV_TX_DOUBLE_FFT);
++WHATTHEFFT_CODELET(whatthefft_rdft_float,  AV_TX_FLOAT_RDFT);
++WHATTHEFFT_CODELET(whatthefft_rdft_double, AV_TX_DOUBLE_RDFT);
++
++static const FFTXCodelet *const whatthefft_list[] = {
++    &whatthefft_float, &whatthefft_double,
++    &whatthefft_rdft_float, &whatthefft_rdft_double, NULL,
++};
++#endif
++
+ /* Array of all compiled codelet lists. Order is irrelevant. */
+@@ -344,2 +405,5 @@ static const FFTXCodelet * const * const codelet_list[] = {
+     ff_tx_null_list,
++#if CONFIG_LIBWHATTHEFFT
++    whatthefft_list,
++#endif
+ #if HAVE_X86ASM
