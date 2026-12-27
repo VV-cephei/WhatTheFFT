@@ -1,5 +1,7 @@
 #pragma once
 #include <cmath>
+#include <cstddef>
+#include <initializer_list>
 #include <memory>
 
 namespace wtfft {
@@ -10,7 +12,28 @@ template <class T> struct Kernel {
 };
 template <class T> using KernelPtr = std::unique_ptr<Kernel<T>>;
 
+// The independent-row kernels process a complete vector of rows at once.
+// The caller uses the ordinary one-transform kernel for any remainder.
+template <class T> struct RowGroup {
+  virtual ~RowGroup() = default;
+  virtual size_t run(const T *input, T *output, size_t input_step,
+                     size_t output_step, size_t count) = 0;
+};
+
+// Return the factor left over after the direct mixed-radix stages.
+inline int residual(int n) {
+  for (int r : {2, 3, 5, 7, 11, 13})
+    while (n % r == 0)
+      n /= r;
+  return n;
+}
+enum class Product { plain, conjugate_input, conjugate_output };
+
 #ifdef WTFFT_HAVE_AVX2
+template <class T> std::unique_ptr<RowGroup<T>> group_plan(int n, int sign, T scale);
+template <class T> KernelPtr<T> split_plan(int n, int sign, T scale);
+template <Product mode, class T>
+void vector_product(const T *input, const T *weights, T *output, int n);
 inline bool has_avx2() noexcept {
   return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
 }
@@ -53,4 +76,24 @@ template <class T> struct Pair {
     return {T(std::cos(a)), T(std::sin(a))};
   }
 };
+template <Product mode, class T>
+inline void scalar_product(const T *src, const T *tw, T *dst, int n) {
+  for (int j = 0; j < n; j++) {
+    auto x = Pair<T>::load(src + 2 * j);
+    if constexpr (mode == Product::conjugate_input)
+      x = x.conj();
+    auto z = x * Pair<T>::load(tw + 2 * j);
+    if constexpr (mode == Product::conjugate_output)
+      z = z.conj();
+    z.store(dst + 2 * j);
+  }
+}
+template <Product mode, class T>
+void pointwise(const T *src, const T *tw, T *dst, int n) {
+#ifdef WTFFT_HAVE_AVX2
+  if (has_avx2())
+    return vector_product<mode>(src, tw, dst, n);
+#endif
+  scalar_product<mode>(src, tw, dst, n);
+}
 } // namespace wtfft

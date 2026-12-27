@@ -2,6 +2,7 @@
 #define PY_SSIZE_T_CLEAN
 #include "whatthefft.h"
 #include <Python.h>
+#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -113,38 +114,50 @@ struct View {
   }
 };
 
-// A sliding-window view or the real component of a complex array has
-// non-unit strides. Gather just one row into the plan, preserving locality
-// and avoiding an input-sized allocation on each call.
+// A sliding-window view or the real part of a complex array can have
+// non-unit strides. Gather at most one group into reusable scratch so
+// strided real inputs also reach the batched kernel.
 template <class T>
 int strided(Handle &h, const Py_buffer &x, const Py_buffer &y, size_t rows,
             std::unique_ptr<T[]> &scratch) {
   const auto stride = x.strides[x.ndim - 1];
   const auto step = x.ndim == 1 ? 0 : x.strides[0];
   const auto n = x.shape[x.ndim - 1];
-  const size_t dy = wtfft_output_bytes(h.plan);
-  if (stride != x.itemsize && !scratch) {
-    scratch.reset(new (std::nothrow) T[wtfft_input_bytes(h.plan) / sizeof(T)]);
+  const size_t dx = wtfft_input_bytes(h.plan), dy = wtfft_output_bytes(h.plan);
+  const size_t width = wtfft_batch_width(h.plan);
+  bool copy = stride != x.itemsize || (width > 1 && rows >= width);
+  if (copy && !scratch) {
+    scratch.reset(new (std::nothrow) T[width * dx / sizeof(T)]);
     if (!scratch)
       return ENOMEM;
   }
-  for (size_t i = 0; i < rows; i++) {
+  for (size_t i = 0; i < rows;) {
     const char *p = static_cast<const char *>(x.buf) + Py_ssize_t(i) * step;
     const void *row = p;
-    if (stride != x.itemsize) {
-      T *a = scratch.get();
-      if (h.real_in) {
-        for (Py_ssize_t k = 0; k < n; k++)
-          std::memcpy(a + k, p + k * stride, sizeof(T));
-      } else {
-        for (Py_ssize_t k = 0; k < n; k++)
-          std::memcpy(a + 2 * k, p + k * stride, 2 * sizeof(T));
+    const size_t count = copy ? std::min(width, rows - i) : 1;
+    if (copy) {
+      for (size_t j = 0; j < count; j++) {
+        T *a = scratch.get() + j * dx / sizeof(T);
+        const char *q = p + Py_ssize_t(j) * step;
+        if (stride == x.itemsize) {
+          std::memcpy(a, q, dx);
+        } else if (h.real_in && stride == Py_ssize_t(2 * sizeof(T))) {
+          for (Py_ssize_t k = 0; k < n; k++)
+            std::memcpy(a + k, q + 2 * k * sizeof(T), sizeof(T));
+        } else if (h.real_in) {
+          for (Py_ssize_t k = 0; k < n; k++)
+            std::memcpy(a + k, q + k * stride, sizeof(T));
+        } else {
+          for (Py_ssize_t k = 0; k < n; k++)
+            std::memcpy(a + 2 * k, q + k * stride, 2 * sizeof(T));
+        }
       }
-      row = a;
+      row = scratch.get();
     }
-    int err = wtfft_execute(h.plan, row, static_cast<char *>(y.buf) + i * dy);
+    int err = wtfft_many(h.plan, row, static_cast<char *>(y.buf) + i * dy, count);
     if (err)
       return err;
+    i += count;
   }
   return 0;
 }
@@ -208,7 +221,12 @@ PyObject *backend(PyObject *, PyObject *capsule) {
   return h ? PyUnicode_FromString(wtfft_backend(h->plan)) : nullptr;
 }
 
+PyObject *batch_width(PyObject *, PyObject *capsule) {
+  auto h = static_cast<Handle *>(PyCapsule_GetPointer(capsule, name));
+  return h ? PyLong_FromSize_t(wtfft_batch_width(h->plan)) : nullptr;
+}
 PyMethodDef methods[] = {
+    {"batch_width", batch_width, METH_O, "Preferred number of independent rows."},
     {"create", create, METH_VARARGS, "Create a native CPU FFT plan."},
     {"execute", execute, METH_VARARGS, "Transform consecutive arrays."},
     {"backend", backend, METH_O, "Report active kernel family."},

@@ -1,4 +1,5 @@
 #pragma once
+#include "lanes.hpp"
 #include <algorithm>
 #include <cmath>
 #include <immintrin.h>
@@ -7,9 +8,7 @@
 
 namespace wtfft::simd {
 using V = __m256d;
-struct Z {
-  V r, i;
-};
+using Z = lane::Complex<double>;
 template <int R> inline void butterfly(Z *a);
 #include "codelets.inc"
 inline Z times(Z a, Z w) {

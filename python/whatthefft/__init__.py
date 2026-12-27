@@ -176,6 +176,14 @@ class Plan:
         return self._output_dtype
 
     @property
+    def batch_width(self):
+        """Number of independent rows in a preferred SIMD group."""
+        handle = self._handle
+        if handle is None:
+            raise RuntimeError("plan is closed")
+        return _core.batch_width(handle)
+
+    @property
     def backend(self):
         handle = self._handle
         if handle is None:
@@ -291,11 +299,50 @@ def _transform(x, s, axes, norm, out, inverse, real):
     return result
 
 
+_NATIVE_PRECISIONS = {
+    np.dtype(np.float32): np.float32,
+    np.dtype(np.float64): np.float64,
+    np.dtype(np.complex64): np.float32,
+    np.dtype(np.complex128): np.float64,
+}
+
+
+def _last(x, n, norm, inverse, real):
+    # Natural shapes need no crop, transpose or promotion. The native binding
+    # still checks the shape, dtype, alignment and separate writable output.
+    if x.ndim and x.flags.c_contiguous and x.flags.aligned:
+        size = x.shape[-1]
+        if n is None:
+            n = 2 * (size - 1) if real and inverse else size
+        if (
+            0 < n <= 2**20
+            and (n // 2 + 1 if real and inverse else n) == size
+            and x.dtype.kind == ("f" if real and not inverse else "c")
+            and x.dtype in _NATIVE_PRECISIONS
+        ):
+            plan = _cached(
+                (n,),
+                inverse=inverse,
+                real=real,
+                dtype=_NATIVE_PRECISIONS[x.dtype],
+                norm=norm,
+            )
+            result = _empty(x.shape[:-1] + plan._output_shape, plan._output_dtype)
+            _core.execute(plan._handle, x, result)
+            return result
+    return NotImplemented
+
+
 def _one(x, n, axis, norm, out, inverse, real):
     size = None if n is None else (index(n),)
     if size and size[0] < 1:
         raise ValueError("n must be positive")
-    return _transform(x, size, (index(axis),), norm, out, inverse, real)
+    axis = index(axis)
+    if type(x) is np.ndarray and out is None and axis in (-1, x.ndim - 1):
+        result = _last(x, None if size is None else size[0], norm, inverse, real)
+        if result is not NotImplemented:
+            return result
+    return _transform(x, size, (axis,), norm, out, inverse, real)
 
 
 def fft(x, n=None, axis=-1, norm=None, *, out=None):

@@ -18,7 +18,7 @@ struct Transform {
       throw std::invalid_argument("direction or scale");
     if (n < 16 || n > (1 << 24) || (n & (n - 1)))
       throw std::invalid_argument("length");
-    if (n <= 1024)
+    if (n <= 2048)
       packed = std::make_unique<Packed>(n, sign < 0, scale);
     else if (n < (1 << 18))
       small = std::make_unique<Direct>(n);

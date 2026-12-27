@@ -35,6 +35,7 @@ public:
   wtfft_plan *get() const noexcept { return p_.get(); }
   size_t input_bytes() const noexcept { return wtfft_input_bytes(get()); }
   size_t output_bytes() const noexcept { return wtfft_output_bytes(get()); }
+  size_t batch_width() const noexcept { return wtfft_batch_width(get()); }
   const char *backend() const noexcept { return wtfft_backend(get()); }
   template <class I, class O> void execute(const I *in, O *out) {
     static_assert(sample<I> && sample<O>, "wrong precision for plan");

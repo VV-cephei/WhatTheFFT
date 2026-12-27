@@ -4,6 +4,28 @@
 namespace wtfft::simd {
 // Four-point decimation in time. Pack pairs of adjacent inputs before the
 // first transpose. The other passes keep the low digit in order 0,2,1,3.
+template <bool Swap>
+inline __attribute__((always_inline)) void packed_pair(const double *__restrict in,
+                                                       Z *__restrict dst, int n) {
+  V a = _mm256_loadu_pd(in);
+  V b = _mm256_loadu_pd(in + n / 2);
+  V c = _mm256_loadu_pd(in + n);
+  V d = _mm256_loadu_pd(in + 3 * n / 2);
+  V e = a + c, f = a - c, g = b + d, h = _mm256_permute_pd(b - d, 5);
+  V r = e + g, t = e - g;
+  V u = _mm256_addsub_pd(f, h), v = _mm256_addsub_pd(f, -h);
+  // Reversing the odd bins gives the negative first stage. Exchange
+  // its real and imaginary parts to feed the positive inner stages.
+  if constexpr (Swap)
+    std::swap(u, v);
+  V r0 = _mm256_unpacklo_pd(r, t), i0 = _mm256_unpackhi_pd(r, t);
+  V r1 = _mm256_unpacklo_pd(u, v), i1 = _mm256_unpackhi_pd(u, v);
+  dst[0] = exchange<Swap>(
+      {_mm256_permute2f128_pd(r0, r1, 0x20), _mm256_permute2f128_pd(i0, i1, 0x20)});
+  dst[1] = exchange<Swap>(
+      {_mm256_permute2f128_pd(r0, r1, 0x31), _mm256_permute2f128_pd(i0, i1, 0x31)});
+}
+
 class Packed {
   struct Roots {
     Z b, c, d;
@@ -24,25 +46,8 @@ class Packed {
   template <int N, bool Swap>
   static inline __attribute__((always_inline)) void
   start(const double *__restrict in, Z *__restrict dst) {
-    for (int j = 0; j < N / 8; ++j) {
-      V a = _mm256_loadu_pd(in + 4 * j);
-      V b = _mm256_loadu_pd(in + 4 * j + N / 2);
-      V c = _mm256_loadu_pd(in + 4 * j + N);
-      V d = _mm256_loadu_pd(in + 4 * j + 3 * N / 2);
-      V e = a + c, f = a - c, g = b + d, h = _mm256_permute_pd(b - d, 5);
-      V r = e + g, t = e - g;
-      V u = _mm256_addsub_pd(f, h), v = _mm256_addsub_pd(f, -h);
-      // Reversing the odd bins gives the negative first stage. Exchange
-      // its real and imaginary parts to feed the positive inner stages.
-      if constexpr (Swap)
-        std::swap(u, v);
-      V r0 = _mm256_unpacklo_pd(r, t), i0 = _mm256_unpackhi_pd(r, t);
-      V r1 = _mm256_unpacklo_pd(u, v), i1 = _mm256_unpackhi_pd(u, v);
-      dst[2 * j] = exchange<Swap>({_mm256_permute2f128_pd(r0, r1, 0x20),
-                                   _mm256_permute2f128_pd(i0, i1, 0x20)});
-      dst[2 * j + 1] = exchange<Swap>({_mm256_permute2f128_pd(r0, r1, 0x31),
-                                       _mm256_permute2f128_pd(i0, i1, 0x31)});
-    }
+    for (int j = 0; j < N / 8; j++)
+      packed_pair<Swap>(in + 4 * j, dst + 2 * j, N);
   }
 
   template <bool Recover>
@@ -119,7 +124,7 @@ public:
   double scale;
   explicit Packed(int length, bool exchange_io = false, double factor = 1.0)
       : n(length), swap(exchange_io), scale(factor) {
-    if (n < 16 || n > 1024 || (n & (n - 1)))
+    if (n < 16 || n > 2048 || (n & (n - 1)))
       throw std::invalid_argument("packed length");
     if (n > 128)
       scratch.resize(n / 2);
@@ -149,6 +154,8 @@ public:
       return fixed<256, Swap, Scale>(x, y);
     case 512:
       return fixed<512, Swap, Scale>(x, y);
+    case 2048:
+      return fixed<2048, Swap, Scale>(x, y);
     case 1024:
       return fixed<1024, Swap, Scale>(x, y);
     }

@@ -6,6 +6,7 @@ import math
 import random
 import sys
 from collections import defaultdict
+from pathlib import Path
 
 # All sizes in the development microbenchmarks and first integration probes,
 # including the prime-padding experiments. Deduplicate with a set.
@@ -148,15 +149,20 @@ def family(n):
     return "even-7" if n % 7 == 0 else "even-235"
 
 
-def draw(seed):
+def draw(seed, excluded=()):
+    skip = DEVELOPMENT.union(excluded)
     rng = random.Random(seed)
     result = []
     for low, high in zip(BANDS, BANDS[1:]):
         groups = defaultdict(list)
         for n in range(low, high):
-            if n not in DEVELOPMENT and n & (n - 1):
+            if n not in skip and n & (n - 1):
                 groups[family(n)].append(n)
         for label in FAMILIES:
+            if len(groups[label]) < 2:
+                raise ValueError(
+                    f"insufficient unseen {label} lengths in [{low}, {high})"
+                )
             for n in rng.sample(groups[label], 2):
                 result.append((n, label, low, high))
     rng.shuffle(result)
@@ -166,10 +172,25 @@ def draw(seed):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--seed", type=int, required=True)
+    p.add_argument(
+        "--exclude",
+        type=Path,
+        action="append",
+        default=[],
+        help="Exclude previous measurements in a CSV with an n column. Repeat for multiple files.",
+    )
     args = p.parse_args()
+    excluded = set()
+    for path in args.exclude:
+        with path.open() as f:
+            excluded.update(
+                int(r["n"])
+                for r in csv.DictReader(line for line in f if not line.startswith("#"))
+            )
+    sample = draw(args.seed, excluded)
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["n", "family", "min_inclusive", "max_exclusive", "seed"])
-    for row in draw(args.seed):
+    for row in sample:
         writer.writerow([*row, args.seed])
 
 

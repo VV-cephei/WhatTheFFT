@@ -23,7 +23,7 @@ def library(path):
     lib.wtfft_many.restype = ct.c_int
     lib.wtfft_destroy.argtypes = [ptr]
     lib.wtfft_destroy.restype = None
-    for f in (lib.wtfft_input_bytes, lib.wtfft_output_bytes):
+    for f in (lib.wtfft_input_bytes, lib.wtfft_output_bytes, lib.wtfft_batch_width):
         f.argtypes = [ptr]
         f.restype = ct.c_size_t
     return lib
@@ -60,6 +60,10 @@ def check(lib, shape, dtype, kind, sign, rng, batch=2):
     )
     assert plan, (shape, dtype, kind, sign)
     try:
+        width = lib.wtfft_batch_width(plan)
+        assert width >= 1
+        if len(shape) != 1:
+            assert width == 1
         assert batch * lib.wtfft_input_bytes(plan) == src.nbytes
         assert batch * lib.wtfft_output_bytes(plan) == dest.nbytes
         assert lib.wtfft_many(plan, src.ctypes.data, dest.ctypes.data, batch) == 0
@@ -184,19 +188,25 @@ def main():
                     11,
                     32,
                     45,
+                    70,
                     77,
+                    90,
                     143,
                     251,
                     256,
                     315,
+                    324,
+                    420,
                     480,
                     1000,
                     1024,
                     4093,
+                    5005,
+                    11025,
                     44100,
                 )
             ):
-                for batch in (1, 3, 7, 8):
+                for batch in (1, 3, 4, 7, 8, 9, 17):
                     check(lib, shape, dtype, *op, rng, batch=batch)
                     count += 1
         except Exception:

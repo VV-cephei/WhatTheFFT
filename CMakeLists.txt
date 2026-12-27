@@ -29,7 +29,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
   endif()
   if(WTFFT_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"
       AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm")
-    set(avx2_sources src/avx2/double.cpp src/avx2/float.cpp src/avx2/interleaved.cpp)
+    set(avx2_sources src/avx2/double.cpp src/avx2/float.cpp src/avx2/interleaved.cpp
+        src/avx2/split.cpp src/avx2/group.cpp)
     target_sources(whatthefft PRIVATE ${avx2_sources})
     target_compile_definitions(whatthefft PRIVATE WTFFT_HAVE_AVX2)
     set_source_files_properties(${avx2_sources} PROPERTIES COMPILE_OPTIONS

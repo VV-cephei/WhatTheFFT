@@ -14,6 +14,7 @@
 
 int main(void) {
   int bad_shape[] = {65536, 65536};
+  CHECK(wtfft_batch_width(NULL) == 0);
   CHECK(!wtfft_create(0, WTFFT_C2C, WTFFT_F64, 1, 1) && errno == EINVAL);
   CHECK(!wtfft_create(32, WTFFT_C2C, WTFFT_F64, 0, 1) && errno == EINVAL);
   CHECK(!wtfft_create(16, WTFFT_C2C, WTFFT_F64, 1, NAN) && errno == EINVAL);
@@ -28,6 +29,12 @@ int main(void) {
   wtfft_plan *p = wtfft_create(n, WTFFT_C2C, WTFFT_F64, WTFFT_FORWARD, 1);
   CHECK(p && wtfft_backend(p) && wtfft_input_bytes(p) == sizeof(y));
   CHECK(wtfft_output_bytes(p) == sizeof(y));
+  CHECK(wtfft_batch_width(p) >= 1);
+  CHECK(wtfft_execute(p, (unsigned char *)x + 1, y) == EINVAL);
+  CHECK(wtfft_execute(p, x, (unsigned char *)y + 1) == EINVAL);
+  CHECK(wtfft_many(p, x, y, (size_t)PTRDIFF_MAX / sizeof(y) + 1) == EINVAL);
+  CHECK(wtfft_many(p, x, x + 2 * n, 2) == EINVAL);
+  CHECK(wtfft_many(p, x + 2 * n, x, 2) == EINVAL);
   CHECK(wtfft_many(p, NULL, NULL, 0) == 0);
   CHECK(wtfft_many(p, x, y, SIZE_MAX) == EINVAL);
   CHECK(wtfft_execute(NULL, x, y) == EINVAL);

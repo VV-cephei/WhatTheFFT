@@ -49,6 +49,9 @@ WTFFT_API void wtfft_destroy(wtfft_plan *plan) WTFFT_NOEXCEPT;
  * transform, excluding in-place padding. */
 WTFFT_API size_t wtfft_input_bytes(const wtfft_plan *plan) WTFFT_NOEXCEPT;
 WTFFT_API size_t wtfft_output_bytes(const wtfft_plan *plan) WTFFT_NOEXCEPT;
+/* Preferred number of independent 1-D transforms per SIMD group. Batches
+ * of any size are valid. Returns one for single-row execution, zero for NULL. */
+WTFFT_API size_t wtfft_batch_width(const wtfft_plan *plan) WTFFT_NOEXCEPT;
 WTFFT_API const char *wtfft_backend(const wtfft_plan *plan) WTFFT_NOEXCEPT;
 
 /* One plan per concurrent execution. No allocations during execution.

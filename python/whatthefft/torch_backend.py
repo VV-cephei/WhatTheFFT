@@ -129,6 +129,31 @@ def _nd(name, input, s=None, dim=None, norm=None, *, out=None):
 def _one(name, input, n=None, dim=-1, norm=None, *, out=None):
     if n is not None and index(n) < 1:
         return NotImplemented
+    # Inference on a trailing dimension already in native format can use
+    # the NumPy buffer directly. Training and views requiring resolution
+    # continue through the full path and its autograd function.
+    if (
+        type(input) is torch.Tensor
+        and index(dim) == -1
+        and out is None
+        and norm in _DUAL
+        and not input.requires_grad
+        and input.device.type == "cpu"
+        and input.layout == torch.strided
+        and input.dtype in _TYPES
+        and not input.is_nested
+        and not input.is_conj()
+        and not input.is_neg()
+    ):
+        result = _fft._last(
+            input.numpy(),
+            None if n is None else index(n),
+            norm,
+            name.startswith("i"),
+            "rfft" in name,
+        )
+        if result is not NotImplemented:
+            return torch.from_numpy(result)
     s = None if n is None else (index(n),)
     return _nd(name, input, s, (index(dim),), norm, out=out)
 

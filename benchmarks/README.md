@@ -39,3 +39,22 @@ The accuracy sweep records relative L2 and absolute RMS error. It uses an 80-dec
 For project tests install PyTorch and follow the [build and validation guide](../integrations). Use `--output "$run/hosts" --holdout "$run/holdout.csv"` in the host runner. Generate a combined Markdown report with `python benchmarks/report.py "$run"`. The report requires complete case grids and the full sample counts. It rejects duplicate cases, nonpositive ratios and missing rows. The [first CPU run](results/3700x-v1) includes the data and environment.
 
 Treat any validation case used to tune later builds as a regression test. Keep the original list for direct comparisons and draw a new disjoint set before assessing generalization.
+
+## Comparing a later revision
+
+Replay measured lengths first. This can detect regressions and includes cases used for tuning. Use a new output directory for every run.
+
+```sh
+CPU=3 BENCH_DIR=build/replay REPLAY=benchmarks/results/3700x-v1/holdout.csv \
+  bash benchmarks/suite.sh
+```
+
+For a fresh draw, commit the implementation and all exclusions before sampling. By default the first eight hexadecimal digits of the commit select the seed. The extra lengths file records development measurements beyond the first sweep. Add another `--exclude` for every additional set of previously timed lengths. The generator fails if too few unseen lengths remain in a family.
+
+```sh
+CPU=3 BENCH_DIR=build/fresh bash benchmarks/suite.sh \
+  --exclude benchmarks/results/3700x-v1/holdout.csv \
+  --exclude benchmarks/extra_lengths.csv
+```
+
+The 132 standard cases are always the same. Only the second grid uses the new lengths. Some host interfaces also restrict input sizes. Keep the fixed cases visible when reporting results.

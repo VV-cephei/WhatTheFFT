@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <immintrin.h>
+#include <type_traits>
 #include <vector>
 
 namespace wtfft {
@@ -99,6 +100,7 @@ template <class T> class Interleaved final : public Kernel<T> {
   int n, sign, first;
   T scale;
   std::vector<T> tmp;
+  KernelPtr<T> inner;
   std::vector<Pass> passes;
 
   // Larger odd radices use one cosine/sine table per plan. Pair mirror
@@ -288,6 +290,8 @@ template <class T> class Interleaved final : public Kernel<T> {
 public:
   Interleaved(int n, int sign, T scale, int first)
       : n(n), sign(sign), first(first), scale(scale), tmp(4 * n) {
+    if (first > 13)
+      inner = complex_plan<T>(first, sign, T(1));
     if (first == 9)
       prepare(roots9);
     prepare(roots11);
@@ -302,6 +306,16 @@ public:
   }
   void run(const T *x, T *out) override {
     T *a = tmp.data(), *b = a + 2 * n;
+    // Gather the large-factor subtransforms into the first Stockham
+    // digit. The remaining 2/3/5/7/11/13 stages are ordinary SIMD passes.
+    if (inner) {
+      int groups = n / first;
+      for (int j = 0; j < groups; j++) {
+        for (int k = 0; k < first; k++)
+          Pair<T>::load(x + 2 * (k * groups + j)).store(b + 2 * k);
+        inner->run(b, a + 2 * first * j);
+      }
+    }
     switch (first) {
     case 4:
       start4(x, a);
@@ -342,12 +356,14 @@ public:
 } // namespace
 
 template <class T> KernelPtr<T> interleaved_plan(int n, int sign, T scale) {
-  int rest = n;
-  for (int radix : {2, 3, 5, 7, 11, 13})
-    while (rest % radix == 0)
-      rest /= radix;
-  if (rest != 1)
-    return {};
+  if (auto result = split_plan(n, sign, scale))
+    return result;
+  const int rest = residual(n);
+  if (rest != 1) {
+    if (rest == n)
+      return {};
+    return std::make_unique<Interleaved<T>>(n, sign, scale, rest);
+  }
   // At least one full vector must fit in each first-stage input group.
   // Radix 4 has a scalar cleanup loop for short transforms.
   int first = 0;
@@ -389,4 +405,48 @@ void avx2_pairs(const T *x, T *out, const T *rot, int m, T scale) {
 }
 template void avx2_pairs(const float *, float *, const float *, int, float);
 template void avx2_pairs(const double *, double *, const double *, int, double);
+// Apply the chirp or a fixed convolution spectrum, optionally conjugating
+// either the input or the result in the same pass.
+template <Product mode, class T>
+void vector_product(const T *src, const T *tw, T *dst, int n) {
+  using O = Ops<T>;
+  constexpr int L = O::lanes;
+  auto mask = []() {
+    if constexpr (std::is_same_v<T, float>)
+      return _mm256_setr_ps(0, -0.f, 0, -0.f, 0, -0.f, 0, -0.f);
+    else
+      return _mm256_setr_pd(0, -0., 0, -0.);
+  }();
+  auto flip = [&](typename O::V x) {
+    if constexpr (std::is_same_v<T, float>)
+      return _mm256_xor_ps(x, mask);
+    else
+      return _mm256_xor_pd(x, mask);
+  };
+  int j = 0;
+  for (; j + L <= n; j += L) {
+    auto x = O::load(src + 2 * j);
+    if constexpr (mode == Product::conjugate_input)
+      x = flip(x);
+    auto z = O::rotate(x, O::load(tw + 2 * j));
+    if constexpr (mode == Product::conjugate_output)
+      z = flip(z);
+    O::store(dst + 2 * j, z);
+  }
+  scalar_product<mode>(src + 2 * j, tw + 2 * j, dst + 2 * j, n - j);
+}
+template void vector_product<Product::plain>(const double *, const double *,
+                                             double *, int);
+template void vector_product<Product::plain>(const float *, const float *, float *,
+                                             int);
+template void vector_product<Product::conjugate_input>(const double *,
+                                                       const double *, double *,
+                                                       int);
+template void vector_product<Product::conjugate_input>(const float *, const float *,
+                                                       float *, int);
+template void vector_product<Product::conjugate_output>(const double *,
+                                                        const double *, double *,
+                                                        int);
+template void vector_product<Product::conjugate_output>(const float *, const float *,
+                                                        float *, int);
 } // namespace wtfft
