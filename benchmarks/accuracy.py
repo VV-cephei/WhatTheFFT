@@ -12,16 +12,25 @@ import scipy.fft
 import whatthefft as wt
 
 
-def direct(x):
+def direct(x, n, inverse, real):
     """Quadratic reference with exact conversion of the input binary floats."""
-    n = len(x)
     with mp.workdps(80):
-        roots = [mp.exp(-2j * mp.pi * k / n) for k in range(n)]
+        sign = 1 if inverse else -1
+        roots = [mp.exp(2j * sign * mp.pi * k / n) for k in range(n)]
         src = [mp.mpc(float(z.real), float(z.imag)) for z in x]
+        if real and inverse:
+            # Restore only the conjugate partners of the interior bins.
+            # Imaginary endpoint components do not enter a real inverse.
+            src[0] = src[0].real
+            if not n % 2:
+                src[-1] = src[-1].real
+            src.extend(mp.conj(src[k]) for k in range((n - 1) // 2, 0, -1))
         result = [
             mp.fsum(v * roots[j * k % n] for j, v in enumerate(src)) for k in range(n)
         ]
-        return result if np.iscomplexobj(x) else result[: n // 2 + 1]
+        if inverse:
+            return [(v.real if real else v) / n for v in result]
+        return result[: n // 2 + 1] if real else result
 
 
 def small_error(values, reference):
@@ -36,32 +45,33 @@ def small_error(values, reference):
 
 
 def measure(n, kind, direct_dft, pattern, rng):
+    inverse = kind.startswith("i")
+    tag = kind.removeprefix("i")
+    real = tag.startswith("r")
     dtype = {
         "c64": np.complex64,
         "c128": np.complex128,
         "r32": np.float32,
         "r64": np.float64,
-    }[kind]
-    x = rng.standard_normal(n)
-    if kind.startswith("c"):
-        x = x + 1j * rng.standard_normal(n)
+    }[tag]
+    if real and inverse:
+        dtype = np.complex64 if tag == "r32" else np.complex128
+    x = rng.standard_normal(n // 2 + 1 if real and inverse else n)
+    if inverse or not real:
+        x = x + 1j * rng.standard_normal(x.size)
     x = x.astype(dtype)
     if pattern == "cancellation":
         # Many large, nearly cancelling contributions to the DC bin.
         x[::2] += 32
         x[1::2] -= 32
-        x[-1] -= x.sum(dtype=np.clongdouble if kind.startswith("c") else np.longdouble)
-    if kind.startswith("c"):
-        y = wt.fft(x)
-    else:
-        y = wt.rfft(x)
+        x[-1] -= x.sum(dtype=np.clongdouble if np.iscomplexobj(x) else np.longdouble)
+    operation = ("i" if inverse else "") + ("rfft" if real else "fft")
+    y = getattr(wt, operation)(x, n=n)
     if direct_dft:
-        rel, rms = small_error(y, direct(x))
+        rel, rms = small_error(y, direct(x, n, inverse, real))
     else:
-        if kind.startswith("c"):
-            ref = scipy.fft.fft(x.astype(np.clongdouble))
-        else:
-            ref = scipy.fft.rfft(x.astype(np.longdouble))
+        high = np.clongdouble if np.iscomplexobj(x) else np.longdouble
+        ref = getattr(scipy.fft, operation)(x.astype(high), n=n)
         if ref.real.dtype != np.dtype(np.longdouble):
             raise RuntimeError("SciPy did not preserve extended precision")
         diff = abs(y - ref) ** 2
@@ -84,6 +94,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--max-power", type=int, default=22, choices=range(10, 25))
     p.add_argument("--lengths", nargs="*", type=int, default=[])
+    p.add_argument(
+        "--inverse",
+        action="store_true",
+        help="Check normalized inverse transforms with independent complex input",
+    )
     args = p.parse_args()
     precision = np.finfo(np.longdouble).nmant + 1
     if precision <= 53:
@@ -123,6 +138,8 @@ def main():
         ["kind", "n", "pattern", "reference", "relative_l2", "absolute_rms"]
     )
     for kind in ["r32", "r64", "c64", "c128"]:
+        if args.inverse:
+            kind = "i" + kind
         for n in [5, 11, 16, 29, 32, 45, 64, 77, 97, 143]:
             for pattern in ("random", "cancellation"):
                 writer.writerow(measure(n, kind, True, pattern, rng))

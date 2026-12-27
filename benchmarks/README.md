@@ -58,3 +58,19 @@ CPU=3 BENCH_DIR=build/fresh bash benchmarks/suite.sh \
 ```
 
 The 132 standard cases are always the same. Only the second grid uses the new lengths. Some host interfaces also restrict input sizes. Keep the fixed cases visible when reporting results.
+
+## Check both signs and compare revisions
+
+The accuracy program accepts `--inverse` for normalized inverse transforms with independent complex data, including compact real spectra. It reconstructs the conjugate half of each small real spectrum for the direct high-precision reference. Save the two CSVs separately.
+
+```sh
+python benchmarks/accuracy.py --max-power 22 --inverse \
+  --lengths $(awk -F, 'NR>1 {print $1}' "$run/holdout.csv") > "$run/accuracy-inverse.csv"
+```
+
+[Compare the first two builds](results/3700x-v2/CHANGES.md) or supply two new complete run folders. The comparison checks the CPU model, native build identities and exact case sets. It reports changes in wins and lists remaining losses. Omit `--figure` to run without Matplotlib.
+
+```sh
+python benchmarks/compare_runs.py benchmarks/results/3700x-v1 \
+  benchmarks/results/3700x-v2 --figure comparison.png
+```
