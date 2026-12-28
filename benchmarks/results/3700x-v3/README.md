@@ -4,6 +4,8 @@
 
 [Scorecard](SCORECARD.md) · [Native timings](native) · [Host timings](hosts) · [Every standalone loss](SCORECARD.md#standalone-ties-and-losses) · [Every host loss](SCORECARD.md#host-ties-and-losses)
 
+[Repeat on the earlier cases with the original reference versions](replay)
+
 WhatTheFFT beat the fastest of the three standalone libraries in **485 of 516 forward cases** and **485 of 516 inverse cases**. Geometric mean speedups were 1.53× forward and 1.54× inverse. On the new lengths alone it won **358 of 384** comparisons in each direction. A win uses the median of paired time ratios. The same counts in both directions include different cases.
 
 ![Standalone speedup by length in each direction](speedup.png)
