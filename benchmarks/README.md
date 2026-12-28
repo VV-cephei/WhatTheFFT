@@ -98,3 +98,13 @@ Run the scorecard tests without installing the runtime or any external FFT packa
 ```sh
 python -m unittest discover -s benchmarks
 ```
+
+## Plot speedups by transform length
+
+Install Matplotlib 3.6 or newer to regenerate the standalone figure. The plot uses the same input checks and per-case ratios as the report. Omit `--with-inverse` for a forward-only run.
+
+```sh
+python benchmarks/plot.py "$run" --with-inverse --output "$run/speedup.png"
+```
+
+A point at 2× took half as long as the fastest reference for that case. Orange crosses mark every tie or slowdown. Several formats and batch sizes can share the same transform length. Use the loss table in the report to identify individual cases.
