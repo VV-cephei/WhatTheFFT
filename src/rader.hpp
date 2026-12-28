@@ -13,6 +13,29 @@ inline bool rader_eligible(int n) {
       return false;
   return true;
 }
+// Choose a short direct column transform when a pair of cosine/sine
+// dot products costs less than two smooth transforms and permutations.
+// With no smooth convolution available, compare against Bluestein.
+inline bool direct_columns(int n) {
+  return n >= 17 && (n <= 59 || (n <= 109 && !rader_eligible(n)));
+}
+// Called on a residual with no factors <= 13. Both factors must be
+// supported column lengths. Bound the permutation and twiddle workspace.
+inline int column_factor(int n) {
+  if (n < 17 * 17 || n > (1 << 18))
+    return 0;
+  for (int p = 17; p <= n / p; p += 2) {
+    if (n % p != 0)
+      continue;
+    int q = n / p;
+    if (q <= 4096 && (direct_columns(p) || rader_eligible(p)) &&
+        (direct_columns(q) || rader_eligible(q)))
+      return p;
+    return 0;
+  }
+  return 0;
+}
+
 inline std::vector<int> rader_indices(int n) {
   int m = n - 1;
   std::vector<int> index(n);

@@ -72,7 +72,7 @@ np.testing.assert_allclose(restored, spectrum, atol=1e-12)
 
 The named functions can move axes, crop and zero-pad. Use distinct axes. Integer input becomes double precision, float16 becomes float32, and float32/complex64 retain single precision. Complex input to a real forward transform raises TypeError. Calls release the GIL during native execution. The Python wrapper serializes access to one plan. Independent plans can execute concurrently.
 
-Fourier and real-to-real convenience functions each cache up to eight plans of at most 2²⁰ points. Larger transforms benefit from explicit plan reuse. `clear_cache()` releases these caches and any cached Hankel coefficients.
+Fourier and real-to-real convenience functions each cache up to eight plans of at most 2²⁰ points. The short path for repeated trailing axes keeps up to eight more plans and layout descriptions. The PyTorch CPU adapter shares a pool of four plans across modes. Caches retain no user arrays. Larger transforms benefit from explicit plan reuse. `clear_cache()` drops the cache references, including those for Hankel coefficients. Live PyTorch modes retain their current pool until released.
 
 `fftfreq`, `rfftfreq`, `fftshift` and `ifftshift` use NumPy’s helpers. For lengths from 0 to 2²⁴, `next_fast_len(n)` and `prev_fast_len(n)` return nearby lengths with factors 2, 3, 5, 7 and 11. Use `real=True` to restrict these to 2, 3 and 5. These are padding hints. An exact-length FFT can be faster, and padding changes the frequency grid.
 
@@ -83,7 +83,7 @@ Fourier and real-to-real convenience functions each cache up to eight plans of a
 | Discrete cosine | `dct`, `idct` | `dctn`, `idctn` |
 | Discrete sine | `dst`, `idst` | `dstn`, `idstn` |
 
-Pass the same `type` from 1 to 4 in both directions. The default is 2. The inverse of type II uses the type III kernel and vice versa. The Python functions accept `n` and `axis` or `s` and `axes`, plus `norm`, `orthogonalize` and `out`. Complex input transforms the real and imaginary parts separately. `R2RPlan` accepts real rows and supports the same reuse and closure rules as `Plan`.
+Pass the same `type` from 1 to 4 in both directions. The default is 2. The inverse of type II uses the type III kernel and vice versa. The Python functions accept `n` and `axis` or `s` and `axes`, plus `norm`, `orthogonalize` and `out`. Complex input transforms the real and imaginary parts separately. `R2RPlan` accepts a single length or a tuple of trailing dimensions for real arrays and supports the same reuse and closure rules as `Plan`.
 
 ```python
 import numpy as np
@@ -109,7 +109,17 @@ For one real axis of length *N*, the unscaled pair multiplies by *L*. Use *L* in
 
 By default `norm="ortho"` also enables endpoint weights. Set `orthogonalize` explicitly to control them independently of the overall scale. Type I cosine weights both endpoints. Type II cosine divides the first output by √2, type II sine divides the last output by √2, and type III multiplies the corresponding input by √2.
 
-For C use `wtfft_create_r2r(n, WTFFT_DCT_II, WTFFT_F64, WTFFT_FORWARD, 1.0, 0)`. For C++ use `whatthefft::Plan<double> forward(n, WTFFT_DCT_II)`. The other bases are `WTFFT_DCT_I` through `WTFFT_DCT_IV` and `WTFFT_DST_I` through `WTFFT_DST_IV`. Use `WTFFT_BACKWARD` and scale 1/L to invert a scale-one forward plan. Native plans take one real axis at a time. Both buffers hold exactly N scalars per row, including in-place execution. The regular batched and strided calls work unchanged.
+For C use `wtfft_create_r2r(n, WTFFT_DCT_II, WTFFT_F64, WTFFT_FORWARD, 1.0, 0)`. For C++ use `whatthefft::Plan<double> forward(n, WTFFT_DCT_II)`. The other bases are `WTFFT_DCT_I` through `WTFFT_DCT_IV` and `WTFFT_DST_I` through `WTFFT_DST_IV`. Use `WTFFT_BACKWARD` and scale 1/L to invert a scale-one forward plan. For more than one axis, pass one basis per dimension to `wtfft_create_r2r_nd`. The C++ constructor takes the same shape and basis arrays. Both buffers hold a real scalar per point, including in-place execution. The regular batched and strided calls work unchanged.
+
+```cpp
+const int shape[] = {32, 45};
+const wtfft_basis bases[] = {WTFFT_DCT_II, WTFFT_DST_I};
+whatthefft::Plan<double> forward(2, shape, bases);
+whatthefft::Plan<double> inverse(2, shape, bases, WTFFT_BACKWARD,
+                                 1.0 / (64 * 92));
+```
+
+The two-dimensional example uses the cosine basis down columns and the sine basis across rows. The inverse scale divides by the product of the periods for all axes. Python `R2RPlan((32, 45), "dct", type=2)` uses one basis for both axes and applies the selected normalization automatically.
 
 ## Logarithmic Hankel transforms
 

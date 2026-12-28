@@ -10,7 +10,7 @@ The core accepts float32, float64 and their complex counterparts on CPU. Each pl
 | Real signal and compact spectrum | `rfft`, `irfft` and their `2` and `n` forms | For an odd original length, tell the inverse the full length |
 | Compact Hermitian signal and real spectrum | `hfft`, `ihfft` and their `2` and `n` forms | For an odd full length, tell the forward transform that length |
 | Frame length for a spectrogram | SciPy `nfft` or PyTorch `n_fft` | Can exceed the window length. Pass the same length to the inverse |
-| Sine or cosine series | `dst`, `idst`, `dct`, `idct` and their `n` forms | Types I–IV, optional endpoint weights and inverse normalization |
+| Sine or cosine series | `dst`, `idst`, `dct`, `idct` and their `n` forms | Types I–IV, optional endpoint weights and inverse normalization. The native multidimensional plan also accepts different bases along different axes |
 | Logarithmic radial grid | `fht`, `ifht`, `fhtoffset` | Requires SciPy’s special functions for the filter coefficients |
 | Batches and reusable outputs | `Plan`, `R2RPlan`, `out=`, `wtfft_many`, `wtfft_many_strided` | Separate Python outputs, native in-place or out-of-place. Strides between frames are in bytes |
 | Nonuniform points | Separate NUFFT problem | The `nfft` frame parameter and `fftn` both assume uniform sampling |

@@ -205,3 +205,43 @@ def test_unscaled_short_mixed(n, dtype):
     check_rows(wt.fft(x, norm="none"), sp.fft(x))
     check_rows(wt.ifft(x, norm="none"), sp.ifft(x, norm="forward"))
     np.testing.assert_array_equal(original, x)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize(
+    "n",
+    [
+        17 * 17,
+        17 * 23,
+        2 * 17 * 23,
+        2 * 23 * 43,
+        19 * 47,
+        47 * 47,
+        17 * 97,
+        61 * 101,
+        67 * 109,
+        113 * 193,
+        4 * 19,
+        7 * 31,
+        8 * 47,
+        9 * 53,
+        25 * 79,
+        64 * 107,
+        16 * 127,
+        9 * 17 * 23,
+        3 * 17**3,
+    ],
+)
+def test_large_prime_factors(dtype, n):
+    """Exercise direct, Rader and mixed pairs, including the Bluestein boundary."""
+    rng = np.random.default_rng(n + 7)
+    x = rng.standard_normal((3, n)).astype(dtype)
+    z = x + 1j * rng.standard_normal(x.shape).astype(dtype)
+    for norm in ("backward", "ortho"):
+        check_rows(wt.fft(z, norm=norm), sp.fft(z, norm=norm))
+        check_rows(wt.ifft(z, norm=norm), sp.ifft(z, norm=norm))
+        check_rows(wt.rfft(x, norm=norm), sp.rfft(x, norm=norm))
+        h = z[:, : n // 2 + 1].copy()
+        check_rows(wt.irfft(h, n=n, norm=norm), sp.irfft(h, n=n, norm=norm))
+        check_rows(wt.hfft(h, n=n, norm=norm), sp.hfft(h, n=n, norm=norm))
+        check_rows(wt.ihfft(x, norm=norm), sp.ihfft(x, norm=norm))

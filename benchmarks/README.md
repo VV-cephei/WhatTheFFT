@@ -108,3 +108,19 @@ python benchmarks/plot.py "$run" --with-inverse --output "$run/speedup.png"
 ```
 
 A point at 2× took half as long as the fastest reference for that case. Orange crosses mark every tie or slowdown. Several formats and batch sizes can share the same transform length. Use the loss table in the report to identify individual cases.
+
+## SciPy and PyTorch CPU operations
+
+The adapter benchmark needs the Python package, SciPy and CPU PyTorch. It checks the shape, dtype, relative L2 error and native execution of each case before timing. It covers all 18 Fourier names per host, the cosine and sine bases and their inverses, logarithmic Hankel transforms, explicit audio frame lengths and signal workloads. Setup, plan creation and the first calls happen outside the timed blocks. The timed operation includes dispatch, allocation and output conversion.
+
+```sh
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+python -m pip install -Ccmake.define.WTFFT_TUNE_NATIVE=ON '.[scipy,torch]'
+taskset -c 3 python benchmarks/operators.py --check
+taskset -c 3 python benchmarks/operators.py --samples blocks.csv > timings.csv
+python benchmarks/report_operators.py timings.csv --samples blocks.csv > report.md
+```
+
+Use an available logical CPU. Each case has two warmups followed by 16 paired blocks by default. The order alternates between stock first and adapter first. Both sides use the same number of repetitions per block. Each CSV ratio is the median of the paired adapter times divided by their corresponding stock times. The separate median times can yield a slightly different ratio. Each case has equal weight in the geometric mean. A win requires a ratio below one. The report also separates changes within 5% to show sensitivity to small differences.
+
+Add the same integer `--seed` to both scripts to draw a different set of shapes with explicit axes and alternate normalizations. Pass `--before previous.csv --before-samples previous-blocks.csv` to compare an older build on that grid. The report checks the complete case list and can reconstruct every ratio from the ordered block totals. Keep the same benchmark scripts on both builds. Use a fresh Python process for each build.

@@ -272,7 +272,7 @@ class Plan:
 
 
 class R2RPlan(Plan):
-    """A reusable one-dimensional DCT or DST on real input rows.
+    """A reusable DCT or DST over one or more trailing real axes.
 
     transform is 'dct' or 'dst' and type is 1, 2, 3 or 4. Use the same
     type with inverse=True to undo the forward transform. By default,
@@ -292,8 +292,8 @@ class R2RPlan(Plan):
         norm="backward",
         orthogonalize=None,
     ):
-        n, type = index(n), index(type)
-        _validate((n,))
+        shape, type = _tuple(n), index(type)
+        _validate(shape)
         if not isinstance(inverse, (bool, np.bool_)):
             raise TypeError("inverse must be a boolean")
         if transform not in ("dct", "dst") or not 1 <= type <= 4:
@@ -302,14 +302,17 @@ class R2RPlan(Plan):
             orthogonalize = norm == "ortho"
         elif not isinstance(orthogonalize, (bool, np.bool_, int, np.integer)):
             raise TypeError("orthogonalize must be a boolean or None")
-        length = 2 * n
-        if type == 1:
-            length += 2 if transform == "dst" else -2
-            if not length:
-                raise ValueError("DCT-I requires at least two points")
-        if (type == 1 or (type == 4 and n % 2)) and length > 2**24:
-            raise ValueError("extended transform length exceeds 2**24")
-        self._shape = self._input_shape = self._output_shape = (n,)
+        length = 1
+        for size in shape:
+            period = 2 * size
+            if type == 1:
+                period += 2 if transform == "dst" else -2
+                if not period:
+                    raise ValueError("DCT-I requires at least two points")
+            if (type == 1 or (type == 4 and size % 2)) and period > 2**24:
+                raise ValueError("extended transform length exceeds 2**24")
+            length *= period
+        self._shape = self._input_shape = self._output_shape = shape
         self._input_dtype = self._output_dtype = np.dtype(_precision(dtype))
         self._inverse = bool(inverse)
         self._norm = norm
@@ -324,15 +327,18 @@ class R2RPlan(Plan):
         )
 
 
+_tensor_pool = lru_cache(maxsize=1)(_core.tensor_pool)
 _cached = lru_cache(maxsize=8)(Plan)
 _cached_r2r = lru_cache(maxsize=8)(R2RPlan)
 
 
 def clear_cache():
     """Release convenience plans. Explicit Plan instances are unaffected."""
+    _tensor_pool.cache_clear()
     _cached.cache_clear()
     _cached_r2r.cache_clear()
     _hankel._cached.cache_clear()
+    _trailing_plan.cache_clear()
 
 
 def _axes(a, s, axes):
@@ -416,6 +422,98 @@ _NATIVE_PRECISIONS = {
     np.dtype(np.complex64): np.float32,
     np.dtype(np.complex128): np.float64,
 }
+
+
+@lru_cache(maxsize=8)
+def _trailing_plan(name, shape, dtype, sizes, axes, norm, kind, orthogonalize):
+    # Cache a decision and a plan, never an input or output array. An
+    # adapter supplies validated scalar or tuple arguments. Axis
+    # permutations and multidimensional padding use the general path.
+    rank = (len(shape) if sizes is None else len(sizes)) if axes is None else len(axes)
+    if not 1 <= rank <= len(shape):
+        return None
+    if axes is not None and axes not in (
+        tuple(range(-rank, 0)),
+        tuple(range(len(shape) - rank, len(shape))),
+    ):
+        return None
+    original = shape[-rank:]
+    target = original if sizes is None else sizes
+    if (
+        len(target) != rank
+        or any(n <= 0 for n in target)
+        or dtype not in _NATIVE_PRECISIONS
+    ):
+        return None
+    inverse = name.startswith("i")
+    if name in _R2R_NAMES:
+        if target != original or dtype.kind != "f" or prod(target) > 2**20:
+            return None
+        plan = R2RPlan(
+            target,
+            "dst" if "dst" in name else "dct",
+            kind,
+            inverse=inverse,
+            dtype=dtype,
+            norm=norm,
+            orthogonalize=orthogonalize,
+        )
+    else:
+        real = "rfft" in name
+        hermitian = "hfft" in name
+        if (real and inverse) or (hermitian and not inverse):
+            if sizes is None:
+                target = original[:-1] + (2 * (original[-1] - 1),)
+        real_input = (real and not inverse) or (hermitian and inverse)
+        if not 0 < prod(target) <= 2**20 or (real_input and dtype.kind == "c"):
+            return None
+        expected = (
+            target[:-1] + (target[-1] // 2 + 1,)
+            if (real and inverse) or (hermitian and not inverse)
+            else target
+        )
+        if rank > 1 and expected != original:
+            return None
+        plan = Plan(
+            target,
+            inverse=inverse,
+            real=real,
+            hermitian=hermitian,
+            dtype=dtype,
+            norm=norm,
+        )
+    batch = shape[:-rank]
+    return (
+        plan._handle,
+        batch + plan._output_shape,
+        plan._output_dtype,
+        batch + plan._input_shape,
+        plan._input_dtype,
+    )
+
+
+def _trailing(x, name, sizes, axes, norm, kind=0, orthogonalize=None):
+    entry = _trailing_plan(
+        name, x.shape, x.dtype, sizes, axes, norm, kind, orthogonalize
+    )
+    if entry is None:
+        return NotImplemented
+    handle, shape, dtype, expected, input_dtype = entry
+    if x.shape != expected:
+        n = expected[-1]
+        if x.shape[-1] >= n:
+            x = x[..., :n]
+        else:
+            padded = np.zeros(expected, input_dtype)
+            padded[..., : x.shape[-1]] = x
+            x = padded
+    if x.dtype != input_dtype or not x.flags.c_contiguous:
+        x = np.ascontiguousarray(x, dtype=input_dtype)
+    if not x.flags.aligned:
+        x = x.copy()
+    result = _empty(shape, dtype)
+    _core.execute(handle, x, result)
+    return result
 
 
 def _last(x, n, norm, inverse, real, hermitian=False):

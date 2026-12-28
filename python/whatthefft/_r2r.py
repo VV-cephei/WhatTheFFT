@@ -21,6 +21,13 @@ def _apply(a, plan, out=None):
 
 def _trig(x, family, type, s, axes, norm, inverse, orthogonalize, out):
     a = np.asarray(x)
+    if out is None and a.dtype.kind == "f":
+        name = ("i" if inverse else "") + family
+        s = None if s is None else _fft._tuple(s)
+        axes = None if axes is None else _fft._tuple(axes)
+        result = _fft._trailing(a, name, s, axes, norm, index(type), orthogonalize)
+        if result is not NotImplemented:
+            return result
     precision = _fft._precision(a.dtype)
     sizes, axes = _fft._axes(a, s, axes)
     if not axes:
@@ -49,28 +56,25 @@ def _trig(x, family, type, s, axes, norm, inverse, orthogonalize, out):
             padded = np.zeros(shape, dtype)
             padded[tuple(slice(n) for n in src.shape)] = src
             src = padded
-    for i, (d, n) in enumerate(zip(axes, sizes)):
-        factory = _fft._cached_r2r if n <= 2**20 else _fft.R2RPlan
-        plan = factory(
-            n,
-            family,
-            index(type),
-            inverse=inverse,
-            dtype=precision,
-            norm=norm,
-            orthogonalize=orthogonalize,
+    trailing = tuple(range(src.ndim - len(axes), src.ndim))
+    factory = _fft._cached_r2r if _fft.prod(sizes) <= 2**20 else _fft.R2RPlan
+    plan = factory(
+        sizes,
+        family,
+        index(type),
+        inverse=inverse,
+        dtype=precision,
+        norm=norm,
+        orthogonalize=orthogonalize,
+    )
+    if axes == trailing:
+        if out is not None and out.flags.c_contiguous and out.flags.aligned:
+            return _apply(src, plan, out)
+        src = _apply(src, plan)
+    else:
+        src = np.moveaxis(
+            _apply(np.moveaxis(src, axes, trailing), plan), trailing, axes
         )
-        if d == src.ndim - 1:
-            if (
-                i == len(axes) - 1
-                and out is not None
-                and out.flags.c_contiguous
-                and out.flags.aligned
-            ):
-                return _apply(src, plan, out)
-            src = _apply(src, plan)
-        else:
-            src = np.moveaxis(_apply(np.moveaxis(src, d, -1), plan), -1, d)
     if out is not None:
         np.copyto(out, src)
         return out

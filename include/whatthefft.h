@@ -65,6 +65,13 @@ WTFFT_API wtfft_plan *wtfft_create_r2r(int n, wtfft_basis basis,
                                        wtfft_precision precision, int sign,
                                        double scale,
                                        int orthogonalize) WTFFT_NOEXCEPT;
+/* Separable real transforms. Supply one basis per axis. The overall
+ * scale applies once. Both arrays have product(shape) real scalars. */
+WTFFT_API wtfft_plan *wtfft_create_r2r_nd(int rank, const int *shape,
+                                          const wtfft_basis *bases,
+                                          wtfft_precision precision, int sign,
+                                          double scale,
+                                          int orthogonalize) WTFFT_NOEXCEPT;
 WTFFT_API void wtfft_destroy(wtfft_plan *plan) WTFFT_NOEXCEPT;
 
 /* Contiguous row-major arrays of float or double. Each complex sample is

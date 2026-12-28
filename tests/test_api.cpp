@@ -45,6 +45,35 @@ template <class T> void test() {
         if (!std::equal(x.begin(), x.end(), copy.begin(), close))
           throw std::runtime_error("cosine or sine in-place round trip");
       }
+  // Each dimension can use a different basis. Exercise tiny and
+  // FFT-backed rows in a single plan with independent batch strides.
+  for (bool ortho : {false, true}) {
+    const int shape[] = {5, 17, 8};
+    const wtfft_basis bases[] = {WTFFT_DST_I, WTFFT_DCT_IV, WTFFT_DCT_III};
+    constexpr int count = 5 * 17 * 8, pitch = count + 7, batches = 3;
+    FFT forward(3, shape, bases, WTFFT_FORWARD, 0.5, ortho);
+    FFT inverse(3, shape, bases, WTFFT_BACKWARD, 2.0 / (12 * 34 * 16), ortho);
+    if (forward.input_bytes() != count * sizeof(T) ||
+        inverse.output_bytes() != count * sizeof(T))
+      throw std::runtime_error("real-to-real shape");
+    std::vector<T> x(pitch * batches, T(5)), y = x;
+    for (int row = 0; row < batches; ++row)
+      for (int i = 0; i < count; ++i)
+        x[row * pitch + i] = rand(generator);
+    auto original = x;
+    forward.many_strided(x.data(), y.data(), batches, pitch * sizeof(T),
+                         pitch * sizeof(T));
+    if (x != original)
+      throw std::runtime_error("real-to-real input changed");
+    inverse.many_strided(y.data(), y.data(), batches, pitch * sizeof(T),
+                         pitch * sizeof(T));
+    if (!std::equal(x.begin(), x.end(), y.begin(), close))
+      throw std::runtime_error("mixed-basis round trip");
+    forward.execute(x.data(), x.data());
+    inverse.execute(x.data(), x.data());
+    if (!std::equal(x.begin(), x.end(), original.begin(), close))
+      throw std::runtime_error("mixed-basis in place");
+  }
   for (int n : {1,    2,     3,     4,     5,      7,      8,      9,      11,
                 13,   16,    17,    23,    32,     48,     64,     75,     128,
                 243,  256,   512,   625,   997,    1024,   1536,   2048,   4096,

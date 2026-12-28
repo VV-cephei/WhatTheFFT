@@ -152,10 +152,37 @@ def test_shapes_and_errors():
     with pytest.raises(ValueError):
         wt.R2RPlan(1 << 24, "dst", 1)
     with pytest.raises(ValueError):
-        _core.create_r2r((3, 5), 1, 8, -1, 1.0, 1)
+        _core.create_r2r((65536, 65536), 1, 8, -1, 1.0, 1)
     with pytest.raises(ValueError):
         _core.create_r2r((3,), 9, 8, -1, 1.0, 1)
     real = a.astype(np.float64)
     with pytest.raises(ValueError):
         wt.dst(real, out=real)
     wt.clear_cache()
+
+
+@pytest.mark.parametrize("family", ["dct", "dst"])
+@pytest.mark.parametrize("kind", [1, 2, 3, 4])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_multiaxis_plan(family, kind, dtype):
+    shape = (3, 18, 7)
+    rng = np.random.default_rng(703)
+    x = rng.standard_normal((2, *shape)).astype(dtype)
+    fn = getattr(sp, family + "n")
+    forward = wt.R2RPlan(shape, family, kind, dtype=dtype)
+    inverse = wt.R2RPlan(shape, family, kind, dtype=dtype, inverse=True)
+    expected = fn(x, type=kind, axes=(1, 2, 3))
+    wt.clear_cache()
+    close(forward(x), expected)
+    close(inverse(expected), x)
+    forward.close()
+    with pytest.raises(RuntimeError):
+        forward(x)
+    # Non-trailing axes and one-shot iterables must survive a cache miss.
+    data = x[..., ::-1]
+    options = dict(type=kind, s=(19, 5), axes=(2, 0))
+    expected = fn(data, **options)
+    fn_wt = getattr(wt, family + "n")
+    close(fn_wt(data, type=kind, s=iter((19, 5)), axes=iter((2, 0))), expected)
+    with sp.set_backend(scipy_backend, only=True):
+        close(fn(data, **options), expected)

@@ -32,6 +32,25 @@ int main(void) {
   CHECK(!wtfft_create_r2r(WTFFT_MAX_LENGTH, WTFFT_DST_I, WTFFT_F64, 1, 1, 0) &&
         errno == EINVAL);
   {
+    const int shape[] = {2, 3};
+    const wtfft_basis bases[] = {WTFFT_DCT_II, WTFFT_DST_I};
+    const double x[] = {1, 0, 0, 0, 0, 0};
+    double y[6];
+    CHECK(!wtfft_create_r2r_nd(2, shape, NULL, WTFFT_F64, -1, 1, 0) &&
+          errno == EINVAL);
+    CHECK(!wtfft_create_r2r_nd(2, NULL, bases, WTFFT_F64, -1, 1, 0) &&
+          errno == EINVAL);
+    CHECK(!wtfft_create_r2r_nd(2, bad_shape, bases, WTFFT_F64, 1, 1, 0) &&
+          errno == EINVAL);
+    wtfft_plan *p = wtfft_create_r2r_nd(2, shape, bases, WTFFT_F64, -1, 0.25, 0);
+    CHECK(p && wtfft_execute(p, x, y) == 0);
+    for (int j = 0; j < 2; j++)
+      for (int k = 0; k < 3; k++)
+        CHECK(fabs(y[3 * j + k] -
+                   cos(j * acos(-1) / 4) * sin((k + 1) * acos(-1) / 4)) < 1e-12);
+    wtfft_destroy(p);
+  }
+  {
     double samples[] = {1, 2, 3, 4};
     wtfft_plan *t =
         wtfft_create_r2r(4, WTFFT_DCT_II, WTFFT_F64, WTFFT_FORWARD, 1, 0);

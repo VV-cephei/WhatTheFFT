@@ -65,8 +65,13 @@ template <class T> KernelPtr<T> real_plan(int n, int sign, T scale) {
       return p;
   }
 #endif
-  if ((n & 1) && n >= 17 && n == residual(n) && !Rader<T>::available(n))
+  if ((n & 1) && n >= 17 && n == residual(n) && !Rader<T>::available(n)) {
+#ifdef WTFFT_HAVE_AVX2
+    if (has_avx2() && column_factor(n))
+      return std::make_unique<Real<T>>(n, sign, scale);
+#endif
     return std::make_unique<Bluestein<T>>(n, sign, scale, true);
+  }
   return std::make_unique<Real<T>>(n, sign, scale);
 }
 template KernelPtr<float> real_plan(int, int, float);
@@ -252,18 +257,47 @@ template <class T> struct Hermitian final : Transform<T> {
   }
 };
 template <class T> struct RealToReal final : wtfft_plan {
-  Trig<T> kernel;
-  RealToReal(int n, wtfft_basis basis, int sign, T scale, bool ortho)
-      : kernel(n, basis, sign, scale, ortho) {
-    input = output = size_t(n) * sizeof(T);
+  struct Axis {
+    size_t step, length;
+    Trig<T> kernel;
+    Axis(size_t step, int n, wtfft_basis basis, int sign, T scale, bool ortho)
+        : step(step), length(n), kernel(n, basis, sign, scale, ortho) {}
+  };
+  std::vector<Axis> axes;
+  size_t total = 1;
+  RealToReal(int rank, const int *shape, const wtfft_basis *bases, int sign, T scale,
+             bool ortho) {
+    axes.reserve(rank);
+    for (int d = rank - 1; d >= 0; d--) {
+      axes.emplace_back(total, shape[d], bases[d], sign, d == 0 ? scale : T(1),
+                        ortho);
+      total *= shape[d];
+    }
+    input = output = total * sizeof(T);
     alignment_mask = alignof(T) - 1;
     max_count = PTRDIFF_MAX / input;
   }
   void run(const void *in, void *out) override {
-    kernel.run(static_cast<const T *>(in), static_cast<T *>(out));
+    auto x = static_cast<const T *>(in);
+    auto y = static_cast<T *>(out);
+    // Read the first axis from the input. Every subsequent transform
+    // gathers its line into the kernel workspace before overwriting it.
+    for (auto &axis : axes) {
+      if (axis.step == 1) {
+        for (size_t j = 0; j < total; j += axis.length)
+          axis.kernel.run(x + j, y + j);
+      } else {
+        for (size_t j = 0; j < total; j += axis.step * axis.length)
+          for (size_t k = j; k < j + axis.step; k++)
+            axis.kernel.strided(x + k, y + k, axis.step);
+      }
+      x = y;
+    }
   }
   size_t group(const void *, void *, size_t, size_t, size_t) override { return 0; }
-  const char *backend() const noexcept override { return kernel.name(); }
+  const char *backend() const noexcept override {
+    return axes.front().kernel.name();
+  }
 };
 template <class T>
 wtfft_plan *make_plan(int rank, const int *shape, wtfft_kind kind, int sign,
@@ -277,23 +311,42 @@ wtfft_plan *make_plan(int rank, const int *shape, wtfft_kind kind, int sign,
 extern "C" {
 wtfft_plan *wtfft_create_r2r(int n, wtfft_basis basis, wtfft_precision precision,
                              int sign, double scale, int orthogonalize) noexcept {
-  if (n < 1 || n > WTFFT_MAX_LENGTH || basis < WTFFT_DCT_I || basis > WTFFT_DST_IV ||
-      (n == 1 && basis == WTFFT_DCT_I) ||
+  return wtfft_create_r2r_nd(1, &n, &basis, precision, sign, scale, orthogonalize);
+}
+
+wtfft_plan *wtfft_create_r2r_nd(int rank, const int *shape, const wtfft_basis *bases,
+                                wtfft_precision precision, int sign, double scale,
+                                int orthogonalize) noexcept {
+  if (!shape || !bases || rank < 1 || rank > WTFFT_MAX_RANK ||
       (precision != WTFFT_F32 && precision != WTFFT_F64) ||
       (sign != WTFFT_FORWARD && sign != WTFFT_BACKWARD) ||
       (orthogonalize != 0 && orthogonalize != 1) || !std::isfinite(scale) ||
       (precision == WTFFT_F32 &&
-       std::abs(scale) > std::numeric_limits<float>::max()) ||
-      wtfft::trig_length(n, wtfft::trig_type(basis, sign), basis >= WTFFT_DST_I) >
-          WTFFT_MAX_LENGTH) {
+       std::abs(scale) > std::numeric_limits<float>::max())) {
     errno = EINVAL;
     return nullptr;
   }
+  size_t total = 1;
+  size_t limit = std::min(size_t(INT_MAX), size_t(PTRDIFF_MAX) / size_t(precision));
+  for (int d = 0; d < rank; d++) {
+    int n = shape[d];
+    auto basis = bases[d];
+    if (n < 1 || n > WTFFT_MAX_LENGTH || total > limit / size_t(n) ||
+        basis < WTFFT_DCT_I || basis > WTFFT_DST_IV ||
+        (n == 1 && basis == WTFFT_DCT_I) ||
+        wtfft::trig_length(n, wtfft::trig_type(basis, sign), basis >= WTFFT_DST_I) >
+            WTFFT_MAX_LENGTH) {
+      errno = EINVAL;
+      return nullptr;
+    }
+    total *= n;
+  }
   try {
     if (precision == WTFFT_F32)
-      return new wtfft::RealToReal<float>(n, basis, sign, float(scale),
+      return new wtfft::RealToReal<float>(rank, shape, bases, sign, float(scale),
                                           orthogonalize != 0);
-    return new wtfft::RealToReal<double>(n, basis, sign, scale, orthogonalize != 0);
+    return new wtfft::RealToReal<double>(rank, shape, bases, sign, scale,
+                                         orthogonalize != 0);
   } catch (...) {
     errno = ENOMEM;
     return nullptr;

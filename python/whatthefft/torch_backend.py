@@ -14,6 +14,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torch.overrides import TorchFunctionMode
+from torch.utils.dlpack import to_dlpack, from_dlpack
 
 import whatthefft as _fft
 from . import _torch_signal
@@ -75,8 +76,35 @@ class _Transform(torch.autograd.Function):
         return grad, None, None, None, None, None
 
 
+def _inference(x, name, sizes, dim, norm):
+    # Tensor.numpy checks device, native dtype, layout and view bits.
+    # Never detach a training tensor. Fall back for unsupported views.
+    if (
+        type(x) is not torch.Tensor
+        or x.requires_grad
+        or norm not in _DUAL
+        or not x.is_cpu
+        or x.is_nested
+    ):
+        return NotImplemented
+    try:
+        a = x.numpy()
+    except (TypeError, RuntimeError):
+        return NotImplemented
+    result = _fft._trailing(a, name, sizes, dim, norm)
+    if result is NotImplemented:
+        return NotImplemented
+    return torch.from_numpy(result)
+
+
 def _nd(name, input, s=None, dim=None, norm=None, *, out=None):
     x = input
+    if out is None:
+        sizes = None if s is None else _fft._tuple(s)
+        dims = None if dim is None else _fft._tuple(dim)
+        result = _inference(x, name, sizes, dims, norm)
+        if result is not NotImplemented:
+            return result
     if (
         type(x) not in (torch.Tensor, torch.nn.Parameter)
         or x.device.type != "cpu"
@@ -168,32 +196,6 @@ def _nd(name, input, s=None, dim=None, norm=None, *, out=None):
 def _one(name, input, n=None, dim=-1, norm=None, *, out=None):
     if n is not None and index(n) < 1:
         return NotImplemented
-    # Inference on a trailing dimension already in native format can use
-    # the NumPy buffer directly. Training and views requiring resolution
-    # continue through the full path and its autograd function.
-    if (
-        type(input) is torch.Tensor
-        and index(dim) == -1
-        and out is None
-        and norm in _DUAL
-        and not input.requires_grad
-        and input.device.type == "cpu"
-        and input.layout == torch.strided
-        and input.dtype in _TYPES
-        and not input.is_nested
-        and not input.is_conj()
-        and not input.is_neg()
-    ):
-        result = _fft._last(
-            input.numpy(),
-            None if n is None else index(n),
-            norm,
-            name.startswith("i"),
-            "rfft" in name,
-            "hfft" in name,
-        )
-        if result is not NotImplemented:
-            return torch.from_numpy(result)
     s = None if n is None else (index(n),)
     return _nd(name, input, s, (index(dim),), norm, out=out)
 
@@ -209,8 +211,28 @@ class WhatTheFFT(TorchFunctionMode):
         super().__init__()
         self.strict = strict
         self.calls = 0
+        self._pool = _fft._tensor_pool()
 
     def __torch_function__(self, func, types, args=(), kwargs=None):
+        name = _NAMES.get(func)
+        if name is not None:
+            x = args[0] if args else (kwargs or {}).get("input")
+            if (
+                type(x) is torch.Tensor
+                and not x.requires_grad
+                and x.is_cpu
+                and x.dtype in _TYPES
+                and x.layout == torch.strided
+                and not x.is_nested
+                and not x.is_conj()
+                and not x.is_neg()
+            ):
+                output = _fft._core.execute_tensor(
+                    self._pool, to_dlpack(x), name, args, kwargs
+                )
+                if output is not NotImplemented:
+                    self.calls += 1
+                    return from_dlpack(output)
         kwargs = {} if kwargs is None else kwargs
         audio = _AUDIO.get(func)
         if audio is not None:
@@ -220,7 +242,6 @@ class WhatTheFFT(TorchFunctionMode):
                 return value
             if self.strict:
                 raise NotImplementedError(f"unsupported torch.{audio.__name__} call")
-        name = _NAMES.get(func)
         if name is not None:
             if name.endswith(("2", "n")):
                 if name.endswith("2") and len(args) < 3 and "dim" not in kwargs:

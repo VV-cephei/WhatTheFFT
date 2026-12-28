@@ -42,4 +42,6 @@ Use eager mode. Graph capture, forward-mode differentiation, custom tensor subcl
 
 The backward pass uses the opposite exponent and dual normalization. In a compact real spectrum, interior bins have mirrored partners. The forward adjoint halves their weights before the inverse, and the inverse adjoint doubles them after the forward. DC and the even Nyquist bin are unchanged.
 
-Run `python -m pytest -q tests/test_torch.py tests/test_torch_signal.py`. The tests compare against PyTorch values and derivatives, including independent finite-difference gradient checks. Keep the context narrow to minimize dispatch overhead for unrelated tensor operations.
+For eligible contiguous CPU inputs with no gradient tracking, the adapter borrows the tensor through DLPack and returns a new tensor with its own storage. The output survives cache eviction or a closed mode. As with other externally allocated storage, clone it first if you need a resizable allocation. Plans support at most 2²⁰ points on this path. The general adapter handles axis changes, padding, views, gradients and larger shapes. Real inverse STFT with a matching real window can combine windowing, overlap-add and normalization in one native call.
+
+Run `python -m pytest -q tests/test_torch.py tests/test_torch_signal.py tests/test_tensor.py`. The tests compare against PyTorch values and derivatives, including independent finite-difference gradient checks. Keep the context narrow to minimize dispatch overhead for unrelated tensor operations.

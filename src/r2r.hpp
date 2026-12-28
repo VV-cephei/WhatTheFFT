@@ -28,8 +28,9 @@ template <class T> class Trig final : public Kernel<T> {
   KernelPtr<T> fft;
   std::vector<T> work, buf;
   std::vector<P> phase;
+  std::vector<T> matrix;
 
-  void first(const T *x, T *y) {
+  template <class In, class Out> void first(In x, Out y) {
     if (sine) {
       work[0] = work[n + 1] = 0;
       for (int j = 0; j < n; j++) {
@@ -55,7 +56,7 @@ template <class T> class Trig final : public Kernel<T> {
   // Reorder even samples followed by reversed odd samples. A phase
   // rotation of each positive bin supplies both real output coefficients.
   // Alternating input signs and reversing the output gives DST-II.
-  template <bool Sine> void second(const T *x, T *y) {
+  template <bool Sine, class In, class Out> void second(In x, Out y) {
     for (int j = 0; j < n / 2; j++) {
       work[j] = x[2 * j];
       work[n - 1 - j] = Sine ? -x[2 * j + 1] : x[2 * j + 1];
@@ -72,7 +73,7 @@ template <class T> class Trig final : public Kernel<T> {
     if (n % 2 == 0)
       y[Sine ? n / 2 - 1 : n / 2] = std::sqrt(T(2)) * buf[n] * scale;
   }
-  template <bool Sine> void third(const T *x, T *y) {
+  template <bool Sine, class In, class Out> void third(In x, Out y) {
     work[0] = x[Sine ? n - 1 : 0] * edge;
     work[1] = 0;
     for (int k = 1; k <= (n - 1) / 2; k++) {
@@ -92,7 +93,7 @@ template <class T> class Trig final : public Kernel<T> {
       y[n - 1] = buf[n / 2] * scale;
   }
 
-  template <bool Sine> void fourth(const T *x, T *y) {
+  template <bool Sine, class In, class Out> void fourth(In x, Out y) {
     if (n % 2) {
       // Odd lengths use the odd coefficients of a zero-padded DCT-II.
       for (int j = 0; j <= n / 2; j++)
@@ -151,8 +152,47 @@ public:
           phase[j] = P::root(2 * j + 1, 8 * n);
       }
     }
+    // For small tiles, amortize the basis construction over the plan.
+    // Applying the transform to impulses keeps the endpoint conventions
+    // identical to the FFT reduction. Pad to a fixed vector width.
+    if (n <= 16) {
+      int width = n <= 8 ? 8 : 16;
+      matrix.resize(n * width);
+      std::vector<T> impulse(n);
+      for (int j = 0; j < n; j++) {
+        impulse[j] = 1;
+        reduce(impulse.data(), matrix.data() + j * width);
+        impulse[j] = 0;
+      }
+    }
   }
-  void run(const T *x, T *y) override {
+  template <typename Value> struct Row {
+    Value *data;
+    size_t step;
+    Value &operator[](size_t i) const { return data[i * step]; }
+  };
+  void run(const T *x, T *y) override { transform(x, y); }
+  void strided(const T *x, T *y, size_t step) {
+    transform(Row<const T>{x, step}, Row<T>{y, step});
+  }
+  template <int Width, class In, class Out> void small(In x, Out y) const {
+    T sums[Width] = {};
+    for (int j = 0; j < n; j++) {
+      T value = x[j];
+      for (int k = 0; k < Width; k++)
+        sums[k] += value * matrix[j * Width + k];
+    }
+    for (int k = 0; k < n; k++)
+      y[k] = sums[k];
+  }
+  template <class In, class Out> void transform(In x, Out y) {
+    if (n <= 8)
+      return small<8>(x, y);
+    if (n <= 16)
+      return small<16>(x, y);
+    reduce(x, y);
+  }
+  template <class In, class Out> void reduce(In x, Out y) {
     switch (type) {
     case 1:
       return first(x, y);
@@ -164,6 +204,8 @@ public:
       return sine ? fourth<true>(x, y) : fourth<false>(x, y);
     }
   }
-  const char *name() const noexcept override { return fft->name(); }
+  const char *name() const noexcept override {
+    return matrix.empty() ? fft->name() : "direct-r2r";
+  }
 };
 } // namespace wtfft

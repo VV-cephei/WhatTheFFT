@@ -1,5 +1,7 @@
 // CPython buffer protocol binding. No NumPy headers are needed at build time.
 #define PY_SSIZE_T_CLEAN
+#include "overlap.hpp"
+#include "tensor.hpp"
 #include "whatthefft.h"
 #include <Python.h>
 #include <algorithm>
@@ -46,7 +48,7 @@ template <bool Trig> PyObject *create(PyObject *, PyObject *args) {
     return nullptr;
   auto rank = PyTuple_GET_SIZE(shape);
   if (rank < 1 || rank > WTFFT_MAX_RANK ||
-      (Trig ? (rank != 1 || kind < WTFFT_DCT_I || kind > WTFFT_DST_IV)
+      (Trig ? (kind < WTFFT_DCT_I || kind > WTFFT_DST_IV)
             : (kind < WTFFT_C2C || kind > WTFFT_R2H)) ||
       (itemsize != 4 && itemsize != 8)) {
     PyErr_SetString(PyExc_ValueError, "invalid FFT rank, precision or kind");
@@ -71,9 +73,11 @@ template <bool Trig> PyObject *create(PyObject *, PyObject *args) {
   }
   int error;
   Py_BEGIN_ALLOW_THREADS if constexpr (Trig) {
+    wtfft_basis bases[WTFFT_MAX_RANK];
+    std::fill_n(bases, h->rank, wtfft_basis(kind));
     h->plan =
-        wtfft_create_r2r(h->shape[0], wtfft_basis(kind), wtfft_precision(itemsize),
-                         sign, scale, orthogonalize);
+        wtfft_create_r2r_nd(h->rank, h->shape, bases, wtfft_precision(itemsize),
+                            sign, scale, orthogonalize);
   }
   else {
     h->plan = wtfft_create_nd(h->rank, h->shape, wtfft_kind(kind),
@@ -242,6 +246,11 @@ PyObject *batch_width(PyObject *, PyObject *capsule) {
   return h ? PyLong_FromSize_t(wtfft_batch_width(h->plan)) : nullptr;
 }
 PyMethodDef methods[] = {
+    {"overlap", audio::overlap, METH_VARARGS,
+     "Synthesize real frames with a shared window."},
+    {"tensor_pool", tensor::create, METH_NOARGS, "Create a CPU tensor plan cache."},
+    {"execute_tensor", tensor::execute, METH_VARARGS,
+     "Return a fresh CPU tensor for a contiguous DLPack input."},
     {"batch_width", batch_width, METH_O, "Preferred number of independent rows."},
     {"create_r2r", create<true>, METH_VARARGS,
      "Create a cosine or sine transform plan."},

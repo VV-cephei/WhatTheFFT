@@ -331,7 +331,7 @@ template <class T> class Interleaved final : public Kernel<T> {
   T scale;
   std::vector<T> tmp;
   KernelPtr<T> inner;
-  std::unique_ptr<BatchRader<T>> rader;
+  std::unique_ptr<PrimeStage<T>> columns;
   std::vector<Pass> passes;
 
   // Factor nine into two three-point transforms. Only the four
@@ -471,11 +471,12 @@ public:
     // the wide odd butterflies for 11 and 13 rarely pay for themselves.
     constexpr int width_lanes = 32 / sizeof(T);
     int groups = n / first;
-    if (first > 13 && first <= 4096 && groups > width_lanes / 2 &&
-        rader_eligible(first) &&
-        (groups % width_lanes == 0 || groups >= 2 * width_lanes ||
-         ((first - 1) % 11 && (first - 1) % 13)))
-      rader = std::make_unique<BatchRader<T>>(first, sign);
+    if ((direct_columns(first) && groups >= width_lanes) ||
+        (first > 13 && first <= 4096 && groups > width_lanes / 2 &&
+         rader_eligible(first) &&
+         (groups % width_lanes == 0 || groups >= 2 * width_lanes ||
+          ((first - 1) % 11 && (first - 1) % 13))))
+      columns = std::make_unique<PrimeStage<T>>(first, sign, groups >= width_lanes);
     else if (first > 13)
       inner = complex_plan<T>(first, sign, T(1));
     if (n % 9 == 0)
@@ -495,8 +496,8 @@ public:
     T *a = tmp.data(), *b = a + 2 * n;
     // Gather the large-factor subtransforms into the first Stockham
     // digit. The remaining 2/3/5/7/11/13 stages are ordinary SIMD passes.
-    if (rader)
-      rader->run(x, a, n / first);
+    if (columns)
+      columns->run(x, a, n / first);
     else if (inner) {
       int groups = n / first;
       for (int j = 0; j < groups; j++) {
@@ -556,8 +557,11 @@ template <class T> KernelPtr<T> interleaved_plan(int n, int sign, T scale) {
     return result;
   const int rest = residual(n);
   if (rest != 1) {
-    if (rest == n)
+    if (rest == n) {
+      if (int p = column_factor(n))
+        return std::make_unique<PrimePair<T>>(p, n / p, sign, scale);
       return {};
+    }
     return std::make_unique<Interleaved<T>>(n, sign, scale, rest);
   }
   // At least one full vector must fit in each first-stage input group.

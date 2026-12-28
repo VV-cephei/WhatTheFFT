@@ -6,6 +6,8 @@ with fft.set_backend(scipy_backend, only=True):
     spectrum = fft.rfft(samples)
 """
 
+from operator import index
+
 import numpy as np
 import scipy.fft as _scipy
 from scipy import __version__ as _version
@@ -27,12 +29,22 @@ def _supported(x, workers, norm):
         return NotImplemented
     if norm not in (None, "backward", "forward", "ortho"):
         raise ValueError("invalid SciPy FFT normalization")
+    if type(x) is np.ndarray and x.dtype in _fft._NATIVE_PRECISIONS:
+        return x
     a = np.asarray(x)
     try:
         _fft._precision(a.dtype)
     except TypeError:
         return NotImplemented
     return a
+
+
+def _dimensions(name, lengths, axes):
+    if name.endswith(("n", "2")):
+        return None if lengths is None else _fft._tuple(
+            lengths
+        ), None if axes is None else _fft._tuple(axes)
+    return None if lengths is None else (index(lengths),), (index(axes),)
 
 
 def _trig(
@@ -49,6 +61,21 @@ def _trig(
     a = _supported(x, workers, norm)
     if a is NotImplemented:
         return NotImplemented
+    sizes, dims = _dimensions(name, lengths, axes)
+    if name.endswith("n"):
+        lengths, axes = sizes, dims
+    if not _legacy_sine and a.dtype.kind == "f":
+        result = _fft._trailing(
+            a,
+            name,
+            sizes,
+            dims,
+            norm,
+            index(type),
+            orthogonalize,
+        )
+        if result is not NotImplemented:
+            return result
     # SciPy 1.9 through 1.18 use the norm default on both components
     # of complex input, even if an explicit endpoint flag was supplied.
     if np.iscomplexobj(a):
@@ -92,6 +119,12 @@ def _call(
     if name.endswith("2") and axes is None:
         # SciPy distinguishes explicitly passing axes=None from omitting it.
         name = name[:-1] + "n"
+    sizes, dims = _dimensions(name, lengths, axes)
+    result = _fft._trailing(a, name, sizes, dims, norm)
+    if name.endswith(("2", "n")):
+        lengths, axes = sizes, dims
+    if result is not NotImplemented:
+        return result
     return _functions[name](a, lengths, axes, norm)
 
 

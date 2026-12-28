@@ -40,6 +40,15 @@ public:
       throw std::system_error(errno, std::generic_category(),
                               "real-to-real FFT plan");
   }
+  Plan(int rank, const int *shape, const wtfft_basis *bases,
+       int sign = WTFFT_FORWARD, double scale = 1.0, bool orthogonalize = false)
+      : p_(wtfft_create_r2r_nd(rank, shape, bases, precision, sign, scale,
+                               int(orthogonalize)),
+           wtfft_destroy) {
+    if (!p_)
+      throw std::system_error(errno, std::generic_category(),
+                              "real-to-real FFT plan");
+  }
   wtfft_plan *get() const noexcept { return p_.get(); }
   size_t input_bytes() const noexcept { return wtfft_input_bytes(get()); }
   size_t output_bytes() const noexcept { return wtfft_output_bytes(get()); }

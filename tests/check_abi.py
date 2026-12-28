@@ -131,6 +131,19 @@ def main():
     if args.full:
         lengths.update(range(1, 2049))
         lengths.update((2197, 3024))
+        # Prime pairs, square and cube residues, and direct/Rader boundaries.
+        lengths.update(
+            (
+                47 * 47,
+                17 * 193,
+                61 * 101,
+                67 * 109,
+                113 * 193,
+                17**3,
+                9 * 17 * 23,
+                32 * 107,
+            )
+        )
         lengths.update((2053, 4095, 4097, 8191, 8193, 10007, 65521, 65537, 131071))
         # Multiple stages per supported factor, neighboring lengths, and
         # products with large factors requiring the convolution path.
@@ -231,7 +244,9 @@ def main():
                     584,
                     675,
                     720,
+                    782,
                     815,
+                    1978,
                     978,
                     1000,
                     1024,

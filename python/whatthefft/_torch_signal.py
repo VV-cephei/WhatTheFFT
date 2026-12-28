@@ -3,8 +3,11 @@
 from operator import index
 import warnings
 
+import numpy as np
 import torch
 import torch.nn.functional as F
+
+from . import _core
 
 
 def _audio(x):
@@ -169,16 +172,27 @@ def istft(
         return NotImplemented
     if window is None:
         window = frames.real.new_ones(n)
+    if (
+        not frames.is_complex()
+        and frames.dtype == window.dtype
+        and frames.is_contiguous()
+        and window.is_contiguous()
+        and not frames.requires_grad
+        and not window.requires_grad
+    ):
+        raw = frames.numpy()
+        samples = np.empty((*raw.shape[:-2], end - start), dtype=raw.dtype)
+        _core.overlap(raw, window.resolve_neg().numpy(), samples, hop, start)
+        result = torch.from_numpy(samples)
     else:
         frames = frames * window
-    samples = _overlap(frames, hop, size)[..., start:end]
-    # PyTorch squares the synthesis window even for a complex window.
-    # Share one envelope across the batch. Only returned samples need
-    # nonzero coverage, so trim the padded ends before checking it.
-    envelope = _overlap(window.square().expand(count, n), hop, size)[start:end]
-    if envelope.abs().min().item() < 1e-11:
-        raise RuntimeError("window overlap add condition failed")
-    result = samples / envelope
+        samples = _overlap(frames, hop, size)[..., start:end]
+        # PyTorch squares the synthesis window even for a complex window.
+        # Trim any padded ends before checking the overlap condition.
+        envelope = _overlap(window.square().expand(count, n), hop, size)[start:end]
+        if envelope.abs().min().item() < 1e-11:
+            raise RuntimeError("window overlap add condition failed")
+        result = samples / envelope
     if length is not None and result.size(-1) < length:
         warnings.warn(
             "Requested length exceeds the signal. Padding the tail with zeros.",
