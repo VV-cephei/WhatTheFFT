@@ -4,7 +4,7 @@
 
 WhatTheFFT computes real and complex FFTs in single or double precision. It supports batches, multiple dimensions, powers of two, mixed radices and prime lengths. On x86-64 with AVX2 and FMA, optimized kernels cover powers of two and many lengths built from factors 2, 3, 5, 7, 11 and 13. Other sizes and CPUs have a portable C++17 path.
 
-[Try one of ten host integrations](integrations) · [CPU benchmark results](benchmarks/results/3700x-v3/SCORECARD.md) · [API and memory layout](docs/api.md)
+[Coverage by operation and host](docs/coverage.md) · [Ten host integrations](integrations) · [CPU benchmark results](benchmarks/results/3700x-v3/SCORECARD.md) · [API and memory layout](docs/api.md)
 
 ## Try it with Python
 
@@ -62,7 +62,7 @@ with WhatTheFFT(strict=True):
     spectrum = torch.fft.rfft(torch.randn(32, 1024))
 ```
 
-The [PyTorch adapter](integrations/pytorch) supports eager CPU transforms and reverse-mode gradients. The [SciPy integration guide](integrations/scipy) includes a signal-processing example.
+The [PyTorch adapter](integrations/pytorch) supports eager CPU transforms, `torch.stft`, `torch.istft` and reverse-mode gradients. The [SciPy integration guide](integrations/scipy) includes a signal-processing example.
 
 ## Build the native library
 

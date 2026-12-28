@@ -96,11 +96,11 @@ def test_fallback_and_real_promotion():
         torch.testing.assert_close(torch.fft.fft(input=x), expected)
         assert mode.calls == 1
         assert torch.fft.fft(x, out=out) is out
-        assert mode.calls == 1
+        assert mode.calls == 2
     torch.testing.assert_close(out, expected)
     with WhatTheFFT(strict=True):
         with pytest.raises(NotImplementedError):
-            torch.fft.fft(x, out=out)
+            torch.fft.fft(x.half())
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])

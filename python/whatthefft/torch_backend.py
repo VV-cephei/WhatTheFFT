@@ -16,6 +16,7 @@ import torch.nn.functional as F
 from torch.overrides import TorchFunctionMode
 
 import whatthefft as _fft
+from . import _torch_signal
 
 __all__ = ["WhatTheFFT"]
 
@@ -24,6 +25,13 @@ _NAMES = {
     for name in _fft._FOURIER_NAMES
     if hasattr(torch.fft, name)
 }
+_AUDIO = {
+    torch.stft: _torch_signal.stft,
+    torch.Tensor.stft: _torch_signal.stft,
+    torch.istft: _torch_signal.istft,
+    torch.Tensor.istft: _torch_signal.istft,
+}
+_INTS = {torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64, torch.bool}
 _TYPES = {torch.float32, torch.float64, torch.complex64, torch.complex128}
 _DUAL = {
     None: "forward",
@@ -72,13 +80,24 @@ def _nd(name, input, s=None, dim=None, norm=None, *, out=None):
     if (
         type(x) not in (torch.Tensor, torch.nn.Parameter)
         or x.device.type != "cpu"
-        or x.dtype not in _TYPES
         or x.layout != torch.strided
-        or out is not None
         or norm not in _DUAL
         or x.is_nested
         or x.is_conj()
         and x.is_inference()
+    ):
+        return NotImplemented
+    if x.dtype in _INTS:
+        x = x.to(torch.get_default_dtype())
+    if x.dtype not in _TYPES:
+        return NotImplemented
+    if out is not None and (
+        type(out) is not torch.Tensor
+        or out.device.type != "cpu"
+        or out.layout != torch.strided
+        or out.is_nested
+        or out.dtype not in _TYPES
+        or (torch.is_grad_enabled() and (x.requires_grad or out.requires_grad))
     ):
         return NotImplemented
     inverse = name.startswith("i")
@@ -131,7 +150,19 @@ def _nd(name, input, s=None, dim=None, norm=None, *, out=None):
         y = _Transform.apply(x, shape, inverse, real, norm, hermitian)
     else:
         y = _compute(x, shape, inverse, real, norm, hermitian)
-    return y if dims == trailing else y.movedim(trailing, dims)
+    if dims != trailing:
+        y = y.movedim(trailing, dims)
+    if out is None:
+        return y
+    if out.is_complex() != y.is_complex():
+        return NotImplemented
+    if out.shape != y.shape:
+        if out.numel() != 0:
+            return NotImplemented
+        out.resize_(y.shape)
+    # copy_ preserves the tensor version counter and handles views and
+    # precision conversions. All input was read before writing to out.
+    return out.copy_(y)
 
 
 def _one(name, input, n=None, dim=-1, norm=None, *, out=None):
@@ -181,6 +212,14 @@ class WhatTheFFT(TorchFunctionMode):
 
     def __torch_function__(self, func, types, args=(), kwargs=None):
         kwargs = {} if kwargs is None else kwargs
+        audio = _AUDIO.get(func)
+        if audio is not None:
+            value = audio(_one, *args, **kwargs)
+            if value is not NotImplemented:
+                self.calls += 1
+                return value
+            if self.strict:
+                raise NotImplementedError(f"unsupported torch.{audio.__name__} call")
         name = _NAMES.get(func)
         if name is not None:
             if name.endswith(("2", "n")):
