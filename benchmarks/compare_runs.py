@@ -97,26 +97,6 @@ def losses(data):
         print(f"| {name} | {group} · {description} | {value - 1:.1%} |")
 
 
-def metadata(root):
-    machines, revisions, libraries = set(), set(), set()
-    for path in (root / "native").glob("*/*.csv"):
-        with path.open() as f:
-            for line in f:
-                if not line.startswith("#"):
-                    break
-                if line.startswith("# CPU "):
-                    machines.add(line.strip().split(maxsplit=3)[-1])
-                elif line.startswith("# WhatTheFFT "):
-                    revisions.add(line.split()[-1])
-                elif line.strip().endswith(" libwhatthefft.so"):
-                    libraries.add(line.split()[1])
-    if len(machines) != 1 or len(revisions) != 1 or len(libraries) != 1:
-        raise ValueError(
-            f"Expected one CPU, revision and shared library per run in {root}"
-        )
-    return machines.pop(), revisions.pop()[:8]
-
-
 def figure(rows, destination, cpu, builds):
     import matplotlib as mpl
     from matplotlib import pyplot as plt
@@ -210,10 +190,14 @@ def main():
         "--figure", type=Path, help="Optional PNG chart, requires matplotlib"
     )
     args = parser.parse_args()
-    cpu, first = metadata(args.earlier)
-    other_cpu, second = metadata(args.later)
-    if cpu != other_cpu:
-        raise ValueError("Run both benchmarks on the same CPU model")
+    earlier, later = report.metadata(args.earlier), report.metadata(args.later)
+    for key in ("cpu", "fftw", "mkl", "pocketfft", "cache"):
+        if earlier[key] != later[key]:
+            raise ValueError(
+                f"Run both benchmarks with the same {key} reference or hardware"
+            )
+    cpu = earlier["cpu"]
+    first, second = earlier["revision"][:8], later["revision"][:8]
     before, after = ratios(args.earlier), ratios(args.later)
     rows = list(compare(before, after))
     summary(rows)

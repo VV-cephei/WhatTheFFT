@@ -8,6 +8,7 @@ from itertools import product
 from pathlib import Path
 from statistics import geometric_mean
 
+import accuracy_grid
 import holdout
 
 HOSTS = {
@@ -66,7 +67,14 @@ def lengths(root):
     values = {int(r["n"]): r["family"] for r in rows}
     if len(values) != 60 or len(rows) != 60 or len({r["seed"] for r in rows}) != 1:
         raise ValueError("Expected 60 distinct lengths and one seed")
-    for n, label in values.items():
+    for row in rows:
+        n, label = int(row["n"]), row["family"]
+        limits = (int(row["min_inclusive"]), int(row["max_exclusive"]))
+        if (
+            limits not in zip(holdout.BANDS, holdout.BANDS[1:])
+            or not limits[0] <= n < limits[1]
+        ):
+            raise ValueError(f"Invalid sampling band for length {n}")
         if (
             n in holdout.DEVELOPMENT
             or n <= 1
@@ -81,6 +89,62 @@ def lengths(root):
             list(holdout.FAMILIES) * 2,
         )
     return values
+
+
+def metadata(root):
+    """Check that all native CSVs describe one build and one set of references."""
+    headers = set()
+    for path in (root / "native").glob("*/*.csv"):
+        fields = {}
+        with path.open() as f:
+            for line in f:
+                if not line.startswith("# "):
+                    break
+                value = line[2:].strip()
+                if value.startswith("CPU "):
+                    fields["cpu"] = value.split(maxsplit=2)[-1]
+                elif value.startswith("WhatTheFFT "):
+                    fields["revision"] = value.split()[-1]
+                elif value.endswith(" libwhatthefft.so"):
+                    fields["library"] = value.split()[0]
+                elif value.endswith(" pocketfft_hdronly.h"):
+                    fields["pocketfft"] = value.split()[0]
+                elif value.startswith("fftw-"):
+                    fields["fftw"] = value
+                elif value.startswith("Intel(R)"):
+                    fields["mkl"] = value
+                elif value.startswith("PocketFFT cache="):
+                    fields["cache"] = value
+        if len(fields) != 7:
+            raise ValueError(f"Incomplete build and reference headers in {path}")
+        headers.add(tuple(sorted(fields.items())))
+    if len(headers) != 1:
+        raise ValueError(
+            f"Expected one CPU, revision, library and reference set in {root}"
+        )
+    return dict(headers.pop())
+
+
+def accuracy(root, selected, inverse=False):
+    path = root / ("accuracy-inverse.csv" if inverse else "accuracy.csv")
+    data = read(path)
+    check(
+        path,
+        [(r["kind"], int(r["n"]), r["pattern"], r["reference"]) for r in data],
+        [
+            (kind, n, pattern, "mpmath-80dps" if direct else "scipy-longdouble")
+            for n, kind, direct, pattern in accuracy_grid.cases(selected, inverse)
+        ],
+    )
+    for r in data:
+        single = r["kind"].removeprefix("i") in ("c64", "r32")
+        limit = 2e-5 if single else 2e-11
+        if (
+            not 0 <= float(r["relative_l2"]) < limit
+            or not 0 <= float(r["absolute_rms"]) < math.inf
+        ):
+            raise ValueError(f"Invalid accuracy at {path}, {r['kind']} length {r['n']}")
+    return data
 
 
 def pos(x):
@@ -115,6 +179,11 @@ def native(root, selected, inverse=False):
                         16 if n <= 16384 else 5
                     ):
                         raise ValueError(f"Short run in {f}")
+                    blocks = int(r["blocks"])
+                    if blocks % 24 or int(r["reps"]) < 1:
+                        raise ValueError(
+                            f"Invalid timing block count or repetitions in {f}"
+                        )
                     for key in ("whatthefft", *VENDORS):
                         pos(r[key + "_ns"])
                         if key != "fftw" and not 0 <= float(r[key + "_l2"]) < (
@@ -123,6 +192,8 @@ def native(root, selected, inverse=False):
                             raise ValueError(f"Numerical mismatch in {f}")
                     for key in VENDORS:
                         pos(r["vs_" + key])
+                        if not 0 <= int(r["wins_" + key]) <= blocks:
+                            raise ValueError(f"Invalid win count in {f}")
                     r["family"] = selected.get(
                         n, "mixed" if n in MIXED else "power of two"
                     )
@@ -371,6 +442,56 @@ def print_hosts(data):
     )
 
 
+def print_accuracy(directions):
+    print("## Independent accuracy checks\n")
+    print("| Format | Checks | Maximum relative L2 | Maximum absolute RMS |")
+    print("|---|---:|---:|---:|")
+    for data in directions:
+        for kind in sorted({r["kind"] for r in data}):
+            rows = [r for r in data if r["kind"] == kind]
+            rel = max(float(r["relative_l2"]) for r in rows)
+            rms = max(float(r["absolute_rms"]) for r in rows)
+            print(f"| {kind} | {len(rows)} | {rel:.4g} | {rms:.4g} |")
+    print(
+        "\nThe direct DFT uses 80 decimal digits. Larger cases use extended precision. The inverse accuracy check uses normalized results. Timing comparisons use unnormalized results.\n"
+    )
+
+
+def print_losses(directions, workloads):
+    print("## Standalone ties and losses\n")
+    print(
+        "| Grid | Format | Length | Batch | Fastest reference | Extra time | Blocks won against it |"
+    )
+    print("|---|---|---:|---:|---|---:|---:|")
+    labels = dict(zip(VENDORS, ("FFTW", "MKL", "PocketFFT")))
+    for data in directions:
+        for grid, rows in data.items():
+            for r in sorted(rows, key=lambda row: -row["best"]):
+                if r["best"] < 1:
+                    break
+                key = max(VENDORS, key=lambda v: float(r["vs_" + v]))
+                wins = r["wins_" + key]
+                print(
+                    f"| {grid} | {r['kind']} | {int(r['n']):,} | {r['batch']} | {labels[key]} | {r['best'] - 1:.2%} | {wins}/{r['blocks']} |"
+                )
+    print(
+        "\nThe fastest reference has the largest paired median time ratio in that case. A tie counts as a missed win.\n"
+    )
+    if workloads is None:
+        return
+    print("## Host ties and losses\n")
+    print("| Project | Grid | Workload | Extra time |")
+    print("|---|---|---|---:|")
+    for (grid, host), rows in workloads.items():
+        fields, _ = cases(host, [])
+        for r in sorted(rows, key=lambda row: -row["ratio"]):
+            if r["ratio"] < 1:
+                break
+            name = ", ".join(f"{f}={r[f]}" for f in fields.split())
+            print(f"| {HOSTS[host]} | {grid} | {name} | {r['ratio'] - 1:.2%} |")
+    print()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("root", type=Path)
@@ -380,11 +501,28 @@ def main():
         action="store_true",
         help="also validate and report the same grid of unnormalized inverse transforms",
     )
+    p.add_argument(
+        "--with-accuracy",
+        action="store_true",
+        help="require and audit the full independent numerical sweep through 2^22",
+    )
+    p.add_argument(
+        "--list-losses",
+        action="store_true",
+        help="list ties and losses including the reference and block counts",
+    )
     args = p.parse_args()
+    metadata(args.root)
     selected = lengths(args.root)
     n = native(args.root, selected)
     inverse = native(args.root, selected, inverse=True) if args.with_inverse else None
     h = None if args.native_only else hosts(args.root, selected)
+    directions = [n] if inverse is None else [n, inverse]
+    checks = []
+    if args.with_accuracy:
+        checks.append(accuracy(args.root, selected))
+        if args.with_inverse:
+            checks.append(accuracy(args.root, selected, inverse=True))
     print("# CPU benchmark scorecard\n")
     print(
         "Cells give faster cases / tested cases and the percentage of time saved. Negative values mean slower execution. The 5% band counts faster by over 5% / within 5% / slower by over 5%. This sensitivity check does not imply statistical significance.\n"
@@ -394,6 +532,10 @@ def main():
     print_native(n)
     if inverse is not None:
         print_native(inverse, inverse=True)
+    if checks:
+        print_accuracy(checks)
+    if args.list_losses:
+        print_losses(directions, h)
     print(
         "Time saved is one minus the geometric mean of the paired ratios within each cell. Planning and allocation boundaries depend on the host. See the [measurement notes](README.md) for scope and limitations."
     )

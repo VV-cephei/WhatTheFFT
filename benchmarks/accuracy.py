@@ -9,6 +9,7 @@ import mpmath as mp
 import numpy as np
 import scipy.fft
 
+import accuracy_grid
 import whatthefft as wt
 
 
@@ -105,51 +106,17 @@ def main():
         p.error(
             "Extended-precision sweeps require long double with more than 53 significand bits"
         )
-    sizes = {1 << m for m in range(4, args.max_power + 1)}
-    sizes.update(
-        [
-            97,
-            143,
-            243,
-            315,
-            480,
-            625,
-            960,
-            1000,
-            1200,
-            1536,
-            2048,
-            3003,
-            3072,
-            4093,
-            4800,
-            11025,
-            44100,
-            48000,
-            96000,
-            1000000,
-        ]
-    )
-    sizes.update(args.lengths)
     rng = np.random.default_rng(98217)
     print(f"# long double significand {precision} bits, seed 98217")
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(
         ["kind", "n", "pattern", "reference", "relative_l2", "absolute_rms"]
     )
-    for kind in ["r32", "r64", "c64", "c128"]:
-        if args.inverse:
-            kind = "i" + kind
-        for n in [5, 11, 16, 29, 32, 45, 64, 77, 97, 143]:
-            for pattern in ("random", "cancellation"):
-                writer.writerow(measure(n, kind, True, pattern, rng))
-        for n in sorted(sizes):
-            writer.writerow(measure(n, kind, False, "random", rng))
-            if n <= 65536:
-                writer.writerow(measure(n, kind, False, "cancellation", rng))
-            if n >= (1 << 17):
-                wt.clear_cache()
-        sys.stdout.flush()
+    for case in accuracy_grid.cases(args.lengths, args.inverse, args.max_power):
+        writer.writerow(measure(*case, rng))
+        if case[0] >= (1 << 17):
+            wt.clear_cache()
+            sys.stdout.flush()
 
 
 if __name__ == "__main__":

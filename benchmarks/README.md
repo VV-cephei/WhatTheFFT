@@ -80,3 +80,21 @@ python benchmarks/accuracy.py --max-power 22 --inverse \
 python benchmarks/compare_runs.py benchmarks/results/3700x-v1 \
   benchmarks/results/3700x-v2 --figure comparison.png
 ```
+
+## Auditing a result directory
+
+Use the following command when a run includes both transform directions, both full accuracy files and the host workloads.
+
+```sh
+python benchmarks/report.py "$run" --with-inverse --with-accuracy --list-losses
+```
+
+The report checks the CPU model, WhatTheFFT revision and shared-library hash, FFTW builds, oneMKL version, PocketFFT header hash and cache settings across all native CSVs. It also requires complete timing cycles, positive repetition counts and valid per-reference block win counts. The comparison tool rejects changes of CPU or reference libraries between runs. Check machine load and compiler flags separately.
+
+`--with-accuracy` expects a complete numerical sweep through 2²² for every requested direction. It checks reference methods, lengths, input patterns, relative error and absolute RMS. `--list-losses` shows every tie and slowdown. For each native case it reports how many timing blocks WhatTheFFT won against the best paired reference. These counts describe the run and can change with plan selection or CPU load.
+
+Run the scorecard tests without installing the runtime or any external FFT package.
+
+```sh
+python -m unittest discover -s benchmarks
+```
