@@ -4,7 +4,7 @@
 
 WhatTheFFT computes real and complex FFTs in single or double precision. It supports batches, multiple dimensions, powers of two, mixed radices and prime lengths. On x86-64 with AVX2 and FMA, optimized kernels cover powers of two and many lengths built from factors 2, 3, 5, 7, 11 and 13. Other sizes and CPUs have a portable C++17 path.
 
-[Try one of ten host integrations](integrations) · [CPU benchmark results](benchmarks/results/3700x-v2/SCORECARD.md) · [API and memory layout](docs/api.md)
+[Try one of ten host integrations](integrations) · [CPU benchmark results](benchmarks/results/3700x-v3/SCORECARD.md) · [API and memory layout](docs/api.md)
 
 ## Try it with Python
 
@@ -92,19 +92,19 @@ All ten adapters are experimental. Each [integration guide](integrations) descri
 
 ## Performance
 
-On a Ryzen 7 3700X, [the second measured revision](benchmarks/results/3700x-v2) took less time in **602 of 608 host comparisons**. Of those 608 cases, 587 improved by more than 5%, 19 were within 5%, and two regressed by more than 5%. These results cover specific CPU operations, including a single-worker ocean harness and an approximate FLINT DFT. Whole-application speedups depend on how much time the application spends in those operations.
+On an AMD Ryzen 7 3700X, the [tested build](benchmarks/results/3700x-v3) was faster in **600 of 608 host comparisons**. It cut time by more than 5% in 587 cases, finished within 5% in 15 and took more than 5% longer in six. Seven of the eight losses were at length 782. The [per-project results](benchmarks/results/3700x-v3/SCORECARD.md#project-workloads) cover specific CPU operations. Whole-application gains depend on how much time those operations take.
 
-The standalone comparison used one CPU thread, reused plans, and measured forward execution across 516 cases. Each case received equal weight.
+The standalone benchmark measured unnormalized transforms with reusable plans and one worker. Each direction includes 132 standard cases and 384 cases from 60 newly sampled lengths. Time saved is one minus the geometric mean of the paired time ratios, with equal weight per case.
 
-| Reference | Cases won | Time saved by geometric mean |
-|---|---:|---:|
-| FFTW MEASURE | 487/516 | 40.8% |
-| Intel oneMKL sequential | 510/516 | 52.8% |
-| PocketFFT with plan cache | 498/516 | 61.2% |
-| Fastest of the three per case | 467/516 | 28.0% |
+| Reference | Forward wins | Time saved | Inverse wins | Time saved |
+|---|---:|---:|---:|---:|
+| FFTW 3.3.10 MEASURE | 499/516 | 45.0% | 499/516 | 47.1% |
+| Intel oneMKL sequential | 514/516 | 58.4% | 513/516 | 58.3% |
+| PocketFFT with plan cache | 501/516 | 65.5% | 501/516 | 62.9% |
+| Fastest of the three per case | **485/516** | **34.5%** | **485/516** | **35.1%** |
 
-[![Comparison with the first build on identical workloads](benchmarks/results/3700x-v2/comparison.png)](benchmarks/results/3700x-v2/CHANGES.md)
+[![Forward and inverse speedup by transform length](benchmarks/results/3700x-v3/speedup.png)](benchmarks/results/3700x-v3/SCORECARD.md)
 
-The [replay](benchmarks/results/3700x-v2/CHANGES.md) includes sizes used during development. See [all slow cases](benchmarks/results/3700x-v2/CHANGES.md#remaining-standalone-losses) and [how to reproduce the measurements](benchmarks). Benchmark your own CPU, sizes and batch layout before enabling a backend.
+See [all slow cases](benchmarks/results/3700x-v3/SCORECARD.md#standalone-ties-and-losses), [accuracy and test coverage](benchmarks/results/3700x-v3#accuracy-and-tests), [the earlier same-case comparison](benchmarks/results/3700x-v2/CHANGES.md) and [how to reproduce the measurements](benchmarks). Benchmark your own CPU, sizes and layouts before enabling an adapter.
 
 See [contributing and testing](CONTRIBUTING.md). The [license](LICENSE) allows redistribution and commercial use without an attribution condition. External programs and optional dependencies retain their own licenses.

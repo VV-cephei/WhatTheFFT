@@ -1,0 +1,13 @@
+# Python 3.10.12, NumPy 1.26.4
+host,task,shape,dtype,blocks,reps,stock_ms,wtfft_ms,paired_ratio,relative_l2
+# PyTorch 2.11.0+cpu, MKL available True
+torch,rfft,64x1024,torch.float32,24,26,0.067597,0.04477,0.66096,1.189e-07
+torch,rfft,64x8192,torch.float32,24,3,0.748312,0.381093,0.53588,1.565e-07
+torch,fft,1048576,torch.complex64,24,1,11.013786,4.472185,0.41243,2.243e-07
+torch,circular-conv,8x65536,torch.float32,24,2,2.840471,1.349388,0.46028,2.947e-07
+torch,spectral-filter,8x4x128x128,torch.float32,24,1,2.663525,1.41772,0.53665,2.343e-07
+torch,rfft,64x1024,torch.float64,24,24,0.126268,0.069733,0.55048,3.788e-16
+torch,rfft,64x8192,torch.float64,24,1,1.566609,0.730961,0.46598,4.534e-16
+torch,fft,1048576,torch.complex128,24,1,18.009283,7.393846,0.41406,6.329e-16
+torch,circular-conv,8x65536,torch.float64,24,1,6.028014,2.829236,0.46372,7.464e-16
+torch,spectral-filter,8x4x128x128,torch.float64,24,1,5.098304,2.757762,0.54599,6.251e-16

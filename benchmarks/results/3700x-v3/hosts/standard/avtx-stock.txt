@@ -1,0 +1,14 @@
+av_tx_init ENOSYS at n=782 kind=6 flags=0 inverse=False
+av_tx_init ENOSYS at n=782 kind=6 flags=0 inverse=True
+av_tx_init ENOSYS at n=678 kind=6 flags=0 inverse=False
+av_tx_init ENOSYS at n=678 kind=6 flags=0 inverse=True
+av_tx_init ENOSYS at n=686 kind=6 flags=0 inverse=False
+av_tx_init ENOSYS at n=686 kind=6 flags=0 inverse=True
+f32 passed 102 AVTX cases, 6 unsupported, worst relative L2 4.286e-07
+av_tx_init ENOSYS at n=782 kind=7 flags=0 inverse=False
+av_tx_init ENOSYS at n=782 kind=7 flags=0 inverse=True
+av_tx_init ENOSYS at n=678 kind=7 flags=0 inverse=False
+av_tx_init ENOSYS at n=678 kind=7 flags=0 inverse=True
+av_tx_init ENOSYS at n=686 kind=7 flags=0 inverse=False
+av_tx_init ENOSYS at n=686 kind=7 flags=0 inverse=True
+f64 passed 102 AVTX cases, 6 unsupported, worst relative L2 1.026e-13
