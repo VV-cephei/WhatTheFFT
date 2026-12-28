@@ -19,7 +19,33 @@ def check_rows(got, expected):
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize(
-    "n", [9, 18, 45, 70, 77, 90, 143, 315, 324, 420, 1331, 5005, 11025]
+    "n",
+    [
+        9,
+        18,
+        24,
+        45,
+        48,
+        70,
+        77,
+        90,
+        143,
+        144,
+        169,
+        240,
+        315,
+        324,
+        420,
+        480,
+        675,
+        720,
+        1331,
+        1620,
+        2197,
+        3024,
+        5005,
+        11025,
+    ],
 )
 def test_independent_rows_and_remainders(n, dtype):
     rng = np.random.default_rng(n)

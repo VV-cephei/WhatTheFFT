@@ -34,8 +34,10 @@ public:
   GroupedReal(int size, int sign, T factor)
       : tmp(new Unit[2 * size + 8]), n(size), back(sign > 0), scale(factor) {
     int w = 1;
-    // Complete odd radices before introducing a Nyquist boundary.
-    for (int r : {3, 5, 7, 11, 13, 4, 2})
+    // Start with the largest odd radix. At width one the entire
+    // butterfly has real inputs or Hermitian symmetry. The early
+    // passes have no Nyquist boundary until a factor of two enters.
+    for (int r : {13, 11, 7, 5, 3, 4, 2})
       while ((n / w) % r == 0) {
         passes.emplace_back(w, r);
         w *= r;
@@ -146,12 +148,63 @@ private:
         pack(dst + j * R, w * R, k + l * w, z[l]);
     }
   }
+  // The first forward digit is the last inverse digit. At width one
+  // each group has just DC and conjugate pairs. For inverse 3 and 5
+  // combine these pairs directly and omit the imaginary outputs.
+  template <int R, bool Inverse>
+  static void first_digit(const Unit *__restrict x, Unit *__restrict y, int stride) {
+    for (int j = 0; j < stride; j++) {
+      if constexpr (R == 3 && Inverse) {
+        auto a = x[3 * j].x, b = x[3 * j + 1].x, c = x[3 * j + 2].x;
+        auto t = O::splat(T(1.7320508075688772935));
+        y[j].x = O::madd(b, O::splat(2), a);
+        y[j + stride].x = O::madd(c, -t, a - b);
+        y[j + 2 * stride].x = O::madd(c, t, a - b);
+      } else if constexpr (R == 5 && Inverse) {
+        auto a = x[5 * j].x, b = x[5 * j + 1].x, c = x[5 * j + 2].x;
+        auto d = x[5 * j + 3].x, e = x[5 * j + 4].x;
+        // Twice sin(2*pi/5) and twice sin(4*pi/5).
+        auto s = O::splat(T(1.90211303259030714424)),
+             t = O::splat(T(1.17557050458494625834));
+        auto f = O::madd(b + d, O::splat(T(-.5)), a),
+             g = (b - d) * O::splat(T(1.1180339887498948482));
+        auto u = O::madd(c, s, e * t), v = O::madd(e, -s, c * t);
+        y[j].x = O::madd(b + d, O::splat(2), a);
+        y[j + stride].x = f + g - u;
+        y[j + 4 * stride].x = f + g + u;
+        y[j + 2 * stride].x = f - g - v;
+        y[j + 3 * stride].x = f - g + v;
+      } else {
+        boundary<R, Inverse, true>(1, stride, j, 0, x, y, nullptr);
+      }
+    }
+  }
   // At interior k, each of the R outputs is either a stored bin k+l*w
   // or the conjugate of bin (R-l)*w-k. The inverse traverses the same
   // stages in reverse, reading those partners instead of writing them.
-  template <int R, bool Inverse>
+  template <int R, bool Inverse, int W = 0>
   void real_pass(const Pass &p, const Unit *__restrict x, Unit *__restrict y) const {
-    const int w = p.w, stride = n / R;
+    const int w = W ? W : p.w, stride = n / R;
+    if constexpr (!W) {
+      if (w == 1)
+        return first_digit<R, Inverse>(x, y, stride);
+      // A single preceding odd digit fixes both the number of interior
+      // pairs and their indices. Specialize only the smaller butterflies.
+      if constexpr (R <= 7) {
+        switch (w) {
+        case 3:
+          return real_pass<R, Inverse, 3>(p, x, y);
+        case 5:
+          return real_pass<R, Inverse, 5>(p, x, y);
+        case 7:
+          return real_pass<R, Inverse, 7>(p, x, y);
+        case 11:
+          return real_pass<R, Inverse, 11>(p, x, y);
+        case 13:
+          return real_pass<R, Inverse, 13>(p, x, y);
+        }
+      }
+    }
     for (int j = 0; j < stride; j += w) {
       auto weights = p.tw.data();
       boundary<R, Inverse, true>(w, stride, j, 0, x, y, weights);
@@ -261,12 +314,20 @@ public:
 } // namespace
 template <class T>
 std::unique_ptr<RowGroup<T>> group_plan(int n, int sign, T factor) {
-  // With a whole number of complex vectors per half transform it is
-  // usually faster to keep the existing packed kernel. Bound the two
-  // scratch buffers to about 1 MiB combined.
+  // Bound the two scratch buffers to about 1 MiB combined. A short
+  // double row that already fills complete radix-four packets can
+  // use the compact kernel. Floats with an odd number of packets
+  // per half transform benefit from grouping even on longer rows.
   constexpr int lanes = 32 / sizeof(T);
-  if (n < 8 || n > 16384 || n % (2 * lanes) == 0 || residual(n) != 1)
+  if (n < 8 || n > 16384 || residual(n) != 1)
     return {};
+  if (n % (2 * lanes) == 0) {
+    const bool short_row =
+        n <= 64 * lanes && (sizeof(T) == 4 || n % (8 * lanes) != 0);
+    const bool odd_packets = sizeof(T) == 4 && n % (4 * lanes) != 0;
+    if (!(n & (n - 1)) || (!short_row && !odd_packets))
+      return {};
+  }
   return std::make_unique<GroupedReal<T>>(n, sign, factor);
 }
 template std::unique_ptr<RowGroup<double>> group_plan(int, int, double);

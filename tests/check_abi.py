@@ -123,6 +123,7 @@ def main():
     )
     if args.full:
         lengths.update(range(1, 2049))
+        lengths.update((2197, 3024))
         lengths.update((2053, 4095, 4097, 8191, 8193, 10007, 65521, 65537, 131071))
         # Multiple stages per supported factor, neighboring lengths, and
         # products with large factors requiring the convolution path.
@@ -198,14 +199,17 @@ def main():
                     5,
                     11,
                     16,
+                    24,
                     32,
                     45,
+                    48,
                     70,
                     77,
                     90,
                     96,
                     136,
                     143,
+                    169,
                     240,
                     251,
                     256,
@@ -214,11 +218,18 @@ def main():
                     324,
                     420,
                     480,
+                    489,
                     584,
                     675,
+                    720,
+                    815,
                     978,
                     1000,
                     1024,
+                    1141,
+                    1620,
+                    2197,
+                    3024,
                     4093,
                     5005,
                     11025,

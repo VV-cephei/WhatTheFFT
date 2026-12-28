@@ -68,6 +68,10 @@ On x86-64, GCC and Clang can compile separate AVX2/FMA kernels. The CPU check ru
 
 The optimized planner uses packed vectors for powers of two and selected mixed lengths, including 48,000 samples. Interleaved kernels can decompose composite lengths and transform only the unsupported factor by convolution. For selected real and complex batches, a vector holds the same bin in four independent double-precision rows or eight single-precision rows. A row containing NaNs or a very loud signal therefore cannot contaminate its neighbors. Multidimensional transforms use adjacent columns in tiles.
 
-Short smooth transforms use fixed schedules. A radix-six butterfly can combine factors two and three by the Good–Thomas algorithm. Odd real transforms can split into a shorter real transform and several complex transforms. For some prime factors the planner processes several independent Rader convolutions in parallel. Large smooth transforms can split into column and row transforms with a tiled transpose. Large double-precision real power-of-two transforms combine mirrored rows before writing the compact output.
+Short smooth transforms use fixed schedules. Fused radix-6, radix-8 and radix-10 stages save intermediate reads and writes. Radices 6 and 10 use the Good–Thomas algorithm. For some prime factors the planner processes several independent Rader convolutions in parallel, including groups that fill only part of a vector.
+
+Odd real transforms can split into a shorter real transform and several complex transforms. For batched real transforms, the grouped kernel starts with the largest supported odd factor and keeps only the independent bins between stages. The inverse traverses those stages in reverse and combines conjugate pairs directly for its final three- or five-point transform.
+
+Large smooth transforms can split into column and row transforms with a tiled transpose. Large double-precision real power-of-two transforms combine mirrored rows before writing the compact output.
 
 The implementation uses floating-point operations and rounds intermediate results. Runtime and theoretical circuit counts measure different properties.
