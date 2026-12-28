@@ -42,18 +42,28 @@ public:
   Split(int n, int sign, T scale)
       : n(n), swap(sign < 0), factor(scale), tmp(2 * n / L + (n >= 1024 ? 4 : 0)) {
     int width = L;
-    // Fuse an unpaired factor of two with three when possible,
-    // keeping pairs of twos for radix four.
-    if (__builtin_ctz(n / L) % 2) {
-      int r = n % 3 == 0 ? 6 : 2;
-      passes.emplace_back(width, r);
-      width *= r;
-    }
-    for (int r : {3, 4, 5, 7, 11, 13})
-      while (n / width % r == 0) {
-        passes.emplace_back(width, r);
-        width *= r;
+    // A fused radix saves a trip through both work arrays. Preserve
+    // radix-four pairs unless two sixes, tens or eights fit together.
+    while (width < n) {
+      const int m = n / width;
+      const bool unpaired = __builtin_ctz(m) % 2;
+      int radix = 2;
+      if (m % 6 == 0 && (unpaired || m % 36 == 0))
+        radix = 6;
+      else if (m % 10 == 0 && (unpaired || m % 100 == 0))
+        radix = 10;
+      else if (m % 8 == 0 && (unpaired || m % 64 == 0))
+        radix = 8;
+      else {
+        for (int r : {3, 4, 5, 7, 11, 13})
+          if (m % r == 0) {
+            radix = r;
+            break;
+          }
       }
+      passes.emplace_back(width, radix);
+      width *= radix;
+    }
   }
 
 private:
@@ -103,6 +113,8 @@ private:
       RADIX(5);
       RADIX(6);
       RADIX(7);
+      RADIX(8);
+      RADIX(10);
       RADIX(11);
       RADIX(13);
 #undef RADIX

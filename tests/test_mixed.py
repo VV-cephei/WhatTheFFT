@@ -71,7 +71,26 @@ def test_strided_groups_and_nonfinite_isolation(n, dtype):
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize(
-    "n", [17, 31, 97, 257, 323, 424, 823, 856, 929, 978, 1271, 2197, 3937, 4093]
+    "n",
+    [
+        17,
+        31,
+        97,
+        257,
+        323,
+        424,
+        489,
+        815,
+        823,
+        856,
+        929,
+        978,
+        1141,
+        1271,
+        2197,
+        3937,
+        4093,
+    ],
 )
 def test_prime_and_composite_fallbacks(n, dtype):
     rng = np.random.default_rng(n + 2)
@@ -103,7 +122,7 @@ def test_singleton_dimensions_preserve_batching(n, dtype):
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize(
-    "n", [16, 45, 63, 75, 104, 136, 273, 315, 324, 584, 675, 978, 9125]
+    "n", [16, 45, 63, 75, 104, 136, 273, 315, 324, 489, 584, 675, 815, 978, 1141, 9125]
 )
 def test_complex_batch_isolation(n, dtype):
     rng = np.random.default_rng(n)

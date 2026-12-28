@@ -142,6 +142,31 @@ inline __attribute__((always_inline)) void dft(Complex<T> *z) {
     z[3] = odd[0];
     z[1] = odd[1];
     z[5] = odd[2];
+  } else if constexpr (R == 8) {
+    Z a[] = {z[0], z[2], z[4], z[6]};
+    Z b[] = {z[1], z[3], z[5], z[7]};
+    dft<4>(a);
+    dft<4>(b);
+    constexpr T c = T(0.7071067811865475244);
+    b[1] = times_scalar<T>({b[1].r - b[1].i, b[1].r + b[1].i}, c);
+    b[2] = {-b[2].i, b[2].r};
+    b[3] = times_scalar<T>({-b[3].r - b[3].i, b[3].r - b[3].i}, c);
+    for (int k = 0; k < 4; k++) {
+      z[k] = a[k] + b[k];
+      z[k + 4] = a[k] - b[k];
+    }
+  } else if constexpr (R == 10) {
+    // Good-Thomas for 2 x 5. The odd members are five bins away
+    // from their even partners. Output k has coordinates k%2, k%5.
+    Z a[5], b[5];
+    for (int j = 0; j < 5; j++) {
+      a[j] = z[2 * j] + z[(2 * j + 5) % 10];
+      b[j] = z[2 * j] - z[(2 * j + 5) % 10];
+    }
+    dft<5>(a);
+    dft<5>(b);
+    for (int k = 0; k < 10; k++)
+      z[k] = k % 2 ? b[k % 5] : a[k % 5];
   } else if constexpr (R == 5) {
     Z a = z[1] + z[4], b = z[2] + z[3], c = z[1] - z[4], d = z[2] - z[3];
     Z f = add_scaled<T>(z[0], a + b, -.25);

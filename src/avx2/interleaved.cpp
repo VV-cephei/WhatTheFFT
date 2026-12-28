@@ -265,7 +265,7 @@ public:
 };
 
 template <class T> KernelPtr<T> short_plan(int n, int sign) {
-  // Odd 2/3/5/7/11/13-smooth widths from 5 through 127. The two work
+  // Odd 13-smooth widths from 5 through 127. The two work
   // arrays occupy less than 8 KiB of stack space combined.
   constexpr int L = Ops<T>::lanes;
   if (n % (2 * L) != L || n / L >= 128)
@@ -467,11 +467,11 @@ template <class T> class Interleaved final : public Kernel<T> {
 public:
   Interleaved(int n, int sign, T scale, int first)
       : n(n), sign(sign), first(first), scale(scale), tmp(4 * n) {
-    // Limit the extra SIMD workspace. Repeating an incomplete group is
-    // too expensive for a single group using a wide odd butterfly.
+    // Cap the extra SIMD workspace. With a single partial packet,
+    // the wide odd butterflies for 11 and 13 rarely pay for themselves.
     constexpr int width_lanes = 32 / sizeof(T);
     int groups = n / first;
-    if (first > 13 && first <= 4096 && groups >= width_lanes &&
+    if (first > 13 && first <= 4096 && groups > width_lanes / 2 &&
         rader_eligible(first) &&
         (groups % width_lanes == 0 || groups >= 2 * width_lanes ||
          ((first - 1) % 11 && (first - 1) % 13)))

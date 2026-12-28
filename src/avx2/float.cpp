@@ -22,7 +22,7 @@ class Single final : public Kernel<float>, private Pack {
   pass(Z *__restrict src, Z *__restrict dst, float *__restrict y, const Roots *w,
        const Z *end, V scale) {
     constexpr int width = W / 8;
-    if constexpr (8 * W == N) {
+    if constexpr (8 * W == N && N >= 512) {
       columns::final8<width, Swap, Scale>(src, y, end, scale);
     } else if constexpr (2 * W == N) {
       for (int i = 0; i < width; i++) {
@@ -121,7 +121,7 @@ public:
     if (w == 16)
       weights.push_back(
           {phases(0, 1, 16, true), phases(0, 2, 16, true), phases(0, 3, 16, true)});
-    for (; w <= n / 4 && w * 8 != n; w *= 4)
+    for (; w <= n / 4 && (n < 512 || w * 8 != n); w *= 4)
       for (int k = 0; k < w; k += 8)
         weights.push_back(
             {phases(k, 1, 4 * w), phases(k, 2, 4 * w), phases(k, 3, 4 * w)});

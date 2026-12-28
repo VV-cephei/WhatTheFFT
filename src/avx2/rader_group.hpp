@@ -34,13 +34,24 @@ public:
       spectrum[j] = {r[0] / m, im[0] / m};
     }
   }
-  void run(const T *x, T *y, int groups) {
+
+private:
+  template <bool Partial> void apply(const T *x, T *y, int groups) {
+    // Partial packets are at least half full. Only the last input row
+    // needs padding. Other loads may include samples from the next row,
+    // but no arithmetic combines distinct lanes of a column transform.
+    T last[2 * L] = {};
+    if constexpr (Partial)
+      std::copy_n(x + 2 * m * groups, 2 * groups, last);
     for (int j = 0; j < groups; j += L) {
-      int i = std::min(j, groups - L);
+      int i = Partial ? 0 : std::min(j, groups - L);
       auto a = fft.first.get();
       Z zero = U::load(x + 2 * i);
-      for (int t = 0; t < m; t++)
-        a[t] = U::load(x + 2 * (groups * idx[m - t] + i));
+      for (int t = 0; t < m; t++) {
+        int k = idx[m - t];
+        auto src = x + 2 * (groups * k + i);
+        a[t] = U::load(Partial && k == m ? last : src);
+      }
       auto p = fft.apply(a);
       result[0] = zero + p[0];
       // Conjugating the product makes the second FFT an inverse
@@ -58,10 +69,18 @@ public:
         int l = std::min(t, n - L);
         Z values[L];
         U::transpose(result.get() + l, values);
-        for (int k = 0; k < L; k++)
+        for (int k = 0; k < (Partial ? groups : L); k++)
           U::store(y + 2 * ((i + k) * n + l), values[k]);
       }
     }
+  }
+
+public:
+  void run(const T *x, T *y, int groups) {
+    if (groups < L)
+      apply<true>(x, y, groups);
+    else
+      apply<false>(x, y, groups);
   }
 };
 } // namespace wtfft
