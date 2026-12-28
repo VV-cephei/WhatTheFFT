@@ -34,7 +34,8 @@ public:
   GroupedReal(int size, int sign, T factor)
       : tmp(new Unit[2 * size + 8]), n(size), back(sign > 0), scale(factor) {
     int w = 1;
-    for (int r : {4, 3, 5, 7, 11, 13, 2})
+    // Complete odd radices before introducing a Nyquist boundary.
+    for (int r : {3, 5, 7, 11, 13, 4, 2})
       while ((n / w) % r == 0) {
         passes.emplace_back(w, r);
         w *= r;

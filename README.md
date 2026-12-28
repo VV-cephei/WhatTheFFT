@@ -78,7 +78,7 @@ int main() {
 }
 ```
 
-The [C API](include/whatthefft.h) includes batched and in-place transforms. The [C++ wrapper](include/whatthefft.hpp) owns the same plans. See [the transform contract](docs/api.md) for normalization, dimensions, memory and concurrency.
+The [C API](include/whatthefft.h) includes batched and in-place transforms. The [C++ wrapper](include/whatthefft.hpp) owns the same plans. For streaming input, [pass a byte stride](docs/api.md#overlapping-input-frames-and-padded-output) to process overlapping frames or write padded output without packing rows yourself. See [the transform contract](docs/api.md) for normalization, dimensions, memory and concurrency.
 
 ## Integration status
 

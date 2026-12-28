@@ -36,6 +36,18 @@ int main(void) {
   CHECK(wtfft_many(p, x, x + 2 * n, 2) == EINVAL);
   CHECK(wtfft_many(p, x + 2 * n, x, 2) == EINVAL);
   CHECK(wtfft_many(p, NULL, NULL, 0) == 0);
+  CHECK(wtfft_many_strided(p, NULL, NULL, 0, 0, 0) == 0);
+  CHECK(wtfft_many_strided(NULL, x, y, 1, 0, 0) == EINVAL);
+  CHECK(wtfft_many_strided(p, x, y, 2, 0, 0) == EINVAL);
+  CHECK(wtfft_many_strided(p, x, y, 2, 1, sizeof(y)) == EINVAL);
+  CHECK(wtfft_many_strided(p, x, y, 2, 0, sizeof(y) + 1) == EINVAL);
+  CHECK(wtfft_many_strided(p, x, x, 2, 0, sizeof(y)) == EINVAL);
+  CHECK(wtfft_many_strided(p, x, y, 2, SIZE_MAX - 7, sizeof(y)) == EINVAL);
+  CHECK(wtfft_many_strided(p, x, y, SIZE_MAX, 0, sizeof(y)) == EINVAL);
+  CHECK(wtfft_many_strided(p, x, x + 2 * n, 2, sizeof(y), sizeof(y)) == EINVAL);
+  CHECK(wtfft_many_strided(p, x + 2 * n, x, 2, sizeof(y), sizeof(y)) == EINVAL);
+  CHECK(wtfft_many_strided(p, x, y, 1, 0, 0) == 0);
+  CHECK(y[0] == 1 && y[1] == 0);
   CHECK(wtfft_many(p, x, y, SIZE_MAX) == EINVAL);
   CHECK(wtfft_execute(NULL, x, y) == EINVAL);
   CHECK(wtfft_execute(p, NULL, y) == EINVAL);

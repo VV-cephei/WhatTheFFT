@@ -47,5 +47,13 @@ public:
     if (auto err = wtfft_many(get(), in, out, count))
       throw std::system_error(err, std::generic_category(), "FFT batch");
   }
+  template <class I, class O>
+  void many_strided(const I *in, O *out, size_t count, size_t input_bytes,
+                    size_t output_bytes) {
+    static_assert(sample<I> && sample<O>, "wrong precision for plan");
+    if (auto err =
+            wtfft_many_strided(get(), in, out, count, input_bytes, output_bytes))
+      throw std::system_error(err, std::generic_category(), "FFT batch strides");
+  }
 };
 } // namespace whatthefft

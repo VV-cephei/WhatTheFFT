@@ -1,4 +1,6 @@
 #include "../kernel.hpp"
+#include "lanes.hpp"
+#include "rader_group.hpp"
 #include <algorithm>
 #include <array>
 #include <immintrin.h>
@@ -35,15 +37,21 @@ template <> struct Ops<float> {
       mask = _mm256_xor_ps(mask, splat(-0.f));
     return _mm256_xor_ps(flip(x), mask);
   }
-  static void transpose(float *dest, V *z) {
+  static void transpose(V *dest, const V *z) {
     auto a = _mm256_castps_pd(z[0]), b = _mm256_castps_pd(z[1]);
     auto c = _mm256_castps_pd(z[2]), d = _mm256_castps_pd(z[3]);
     auto e = _mm256_unpacklo_pd(a, b), f = _mm256_unpackhi_pd(a, b);
     auto g = _mm256_unpacklo_pd(c, d), h = _mm256_unpackhi_pd(c, d);
-    store(dest, _mm256_castpd_ps(_mm256_permute2f128_pd(e, g, 0x20)));
-    store(dest + 8, _mm256_castpd_ps(_mm256_permute2f128_pd(f, h, 0x20)));
-    store(dest + 16, _mm256_castpd_ps(_mm256_permute2f128_pd(e, g, 0x31)));
-    store(dest + 24, _mm256_castpd_ps(_mm256_permute2f128_pd(f, h, 0x31)));
+    dest[0] = _mm256_castpd_ps(_mm256_permute2f128_pd(e, g, 0x20));
+    dest[1] = _mm256_castpd_ps(_mm256_permute2f128_pd(f, h, 0x20));
+    dest[2] = _mm256_castpd_ps(_mm256_permute2f128_pd(e, g, 0x31));
+    dest[3] = _mm256_castpd_ps(_mm256_permute2f128_pd(f, h, 0x31));
+  }
+  static void transpose(float *dest, const V *z) {
+    V t[4];
+    transpose(t, z);
+    for (int i = 0; i < 4; i++)
+      store(dest + 8 * i, t[i]);
   }
 };
 template <> struct Ops<double> {
@@ -75,6 +83,228 @@ template <> struct Ops<double> {
   }
 };
 
+template <int R, class T> inline void small_dft(typename Ops<T>::V *z, int sign) {
+  using O = Ops<T>;
+  using V = typename O::V;
+  static_assert(R == 2 || R == 3 || R == 4 || R == 5 || R == 7);
+  if constexpr (R == 2) {
+    V a = z[0];
+    z[0] = a + z[1];
+    z[1] = a - z[1];
+  } else if constexpr (R == 3) {
+    V a = z[1] + z[2], b = z[1] - z[2];
+    V c = z[0] - O::splat(0.5) * a;
+    V d = O::imaginary(b, sign) * O::splat(0.86602540378443864676);
+    z[0] += a;
+    z[1] = c + d;
+    z[2] = c - d;
+  } else if constexpr (R == 4) {
+    V a = z[0] + z[2], b = z[0] - z[2], c = z[1] + z[3],
+      d = O::imaginary(z[1] - z[3], sign);
+    z[0] = a + c;
+    z[2] = a - c;
+    z[1] = b + d;
+    z[3] = b - d;
+  } else if constexpr (R == 5) {
+    V a = z[1] + z[4], b = z[2] + z[3];
+    V c = O::imaginary(z[1] - z[4], sign), d = O::imaginary(z[2] - z[3], sign);
+    V f = z[0] - O::splat(0.25) * (a + b),
+      g = O::splat(0.5590169943749474241) * (a - b);
+    V s = O::splat(0.95105651629515357212), t = O::splat(0.58778525229247312917);
+    V u = c * s + d * t, v = c * t - d * s;
+    z[0] += a + b;
+    z[1] = (f + g) + u;
+    z[4] = (f + g) - u;
+    z[2] = (f - g) + v;
+    z[3] = (f - g) - v;
+  } else if constexpr (R == 7) {
+    constexpr double c[] = {1,
+                            0.62348980185873353053,
+                            -0.22252093395631440429,
+                            -0.90096886790241912624,
+                            -0.90096886790241912624,
+                            -0.22252093395631440429,
+                            0.62348980185873353053};
+    constexpr double s[] = {0,
+                            0.78183148246802980871,
+                            0.97492791218182360702,
+                            0.43388373911755812048,
+                            -0.43388373911755812048,
+                            -0.97492791218182360702,
+                            -0.78183148246802980871};
+    V sums[3], diffs[3];
+    for (int k = 0; k < 3; k++) {
+      sums[k] = z[k + 1] + z[6 - k];
+      diffs[k] = O::imaginary(z[k + 1] - z[6 - k], sign);
+    }
+    for (int j = 1; j <= 3; j++) {
+      V a = z[0], b = O::splat(0);
+      for (int k = 0; k < 3; k++) {
+        a += O::splat(c[j * (k + 1) % 7]) * sums[k];
+        b += O::splat(s[j * (k + 1) % 7]) * diffs[k];
+      }
+      z[j] = a + b;
+      z[7 - j] = a - b;
+    }
+    z[0] += sums[0] + sums[1] + sums[2];
+  }
+}
+
+template <int R, class T>
+inline __attribute__((always_inline)) void odd(typename Ops<T>::V *z, int sign) {
+  using O = Ops<T>;
+  using V = typename O::V;
+  constexpr int h = R / 2;
+  V sums[h], diffs[h], dc = z[0];
+  for (int k = 0; k < h; ++k) {
+    sums[k] = z[k + 1] + z[R - 1 - k];
+    diffs[k] = O::imaginary(z[k + 1] - z[R - 1 - k], sign);
+    dc += sums[k];
+  }
+#pragma GCC unroll 6
+  for (int j = 1; j <= h; ++j) {
+    V a = z[0], b = O::splat(0);
+#pragma GCC unroll 6
+    for (int k = 0; k < h; k++) {
+      int f = j * (1 + k) % R;
+      int index = f > h ? R - f : f;
+      T c = lane::Roots<R>::cosine[index], sn = lane::Roots<R>::sine[index];
+      a = O::madd(sums[k], O::splat(c), a);
+      b = O::madd(diffs[k], O::splat(f > h ? -sn : sn), b);
+    }
+    z[j] = a + b;
+    z[R - j] = a - b;
+  }
+  z[0] = dc;
+}
+// For a short transform with exactly one interleaved packet per low
+// digit, keep both samples of a double packet (or four floats) in the
+// same register through all the odd stages. Expanding the rotations
+// when constructing the plan removes two shuffles per multiplication.
+template <class T, int S> class Short final : public Kernel<T> {
+  using O = Ops<T>;
+  using V = typename O::V;
+  static constexpr int L = O::lanes;
+  struct Phase {
+    V c, s;
+  };
+  std::array<Phase, S - 1> rot;
+  int sign;
+  static constexpr int radix(int n) {
+    return n % 3 == 0 ? 3 : n % 5 == 0 ? 5 : n % 7 == 0 ? 7 : n % 11 == 0 ? 11 : 13;
+  }
+  template <int W>
+  static inline __attribute__((always_inline)) void
+  pass(V *__restrict x, V *__restrict y, T *__restrict dst, const Phase *w,
+       int sign) {
+    constexpr int R = radix(S / W), step = S / R;
+    static_assert(S % (W * R) == 0);
+    for (int j = 0; j < step; j += W)
+      for (int i = 0; i < W; i++) {
+        V z[R];
+        z[0] = x[j + i];
+        for (int t = 1; t < R; t++) {
+          V a = x[j + i + step * t];
+          auto k = w[i * (R - 1) + t - 1];
+          if constexpr (L == 2)
+            z[t] = _mm256_fmaddsub_pd(a, k.c, O::flip(a) * k.s);
+          else
+            z[t] = _mm256_fmaddsub_ps(a, k.c, O::flip(a) * k.s);
+        }
+        if constexpr (R > 7)
+          odd<R, T>(z, sign);
+        else
+          small_dft<R, T>(z, sign);
+        for (int t = 0; t < R; t++) {
+          if constexpr (W * R < S)
+            y[j * R + i + W * t] = z[t];
+          else
+            O::store(dst + 2 * L * (i + W * t), z[t]);
+        }
+      }
+    if constexpr (W * R < S)
+      pass<W * R>(y, x, dst, w + W * (R - 1), sign);
+  }
+
+public:
+  explicit Short(int sign) : sign(sign) {
+    auto w = rot.data();
+    for (int width = 1; width < S;) {
+      const int r = radix(S / width);
+      for (int j = 0; j < width; j++)
+        for (int k = 1; k < r; k++) {
+          T c[2 * L], s[2 * L];
+          for (int t = 0; t < L; t++) {
+            auto a = Pair<T>::root(sign * k * (L * j + t), L * r * width);
+            c[2 * t] = c[2 * t + 1] = a.r;
+            s[2 * t] = s[2 * t + 1] = a.i;
+          }
+          *w++ = {O::load(c), O::load(s)};
+        }
+      width *= r;
+    }
+  }
+  void run(const T *x, T *y) override {
+    V z[2 * S];
+    // Repeat the last partial column group, staying inside the row.
+    for (int j = 0; j < S; j += L) {
+      int i = std::min(j, S - L);
+      V a[L];
+      for (int t = 0; t < L; t++)
+        a[t] = O::load(x + 2 * (i + S * t));
+      small_dft<L, T>(a, sign);
+      if constexpr (L == 2) {
+        z[i] = _mm256_permute2f128_pd(a[0], a[1], 0x20);
+        z[i + 1] = _mm256_permute2f128_pd(a[0], a[1], 0x31);
+      } else
+        O::transpose(z + i, a);
+    }
+    pass<1>(z, z + S, y, rot.data(), sign);
+  }
+  const char *name() const noexcept override { return "avx2-short"; }
+};
+
+template <class T> KernelPtr<T> short_plan(int n, int sign) {
+  // Odd 2/3/5/7/11/13-smooth widths from 5 through 127. The two work
+  // arrays occupy less than 8 KiB of stack space combined.
+  constexpr int L = Ops<T>::lanes;
+  if (n % (2 * L) != L || n / L >= 128)
+    return {};
+#define SHORT(S)                                                                    \
+  case S:                                                                           \
+    return std::make_unique<Short<T, S>>(sign)
+  switch (n / L) {
+    SHORT(5);
+    SHORT(7);
+    SHORT(9);
+    SHORT(11);
+    SHORT(13);
+    SHORT(15);
+    SHORT(21);
+    SHORT(25);
+    SHORT(27);
+    SHORT(33);
+    SHORT(35);
+    SHORT(39);
+    SHORT(45);
+    SHORT(49);
+    SHORT(55);
+    SHORT(63);
+    SHORT(65);
+    SHORT(75);
+    SHORT(77);
+    SHORT(81);
+    SHORT(91);
+    SHORT(99);
+    SHORT(105);
+    SHORT(117);
+    SHORT(121);
+    SHORT(125);
+  }
+#undef SHORT
+  return {};
+}
+
 template <class T> class Interleaved final : public Kernel<T> {
   using O = Ops<T>;
   using V = typename O::V;
@@ -101,108 +331,53 @@ template <class T> class Interleaved final : public Kernel<T> {
   T scale;
   std::vector<T> tmp;
   KernelPtr<T> inner;
+  std::unique_ptr<BatchRader<T>> rader;
   std::vector<Pass> passes;
 
-  // Larger odd radices use one cosine/sine table per plan. Pair mirror
-  // inputs once and share both accumulators between opposite frequencies.
-  std::array<Pair<T>, 9> roots9;
-  std::array<Pair<T>, 11> roots11;
-  std::array<Pair<T>, 13> roots13;
-  template <size_t R> void prepare(std::array<Pair<T>, R> &table) {
-    if (n % R == 0)
-      for (size_t j = 0; j < R; ++j)
-        table[j] = Pair<T>::root(sign * int(j), int(R));
-  }
-  template <size_t R>
-  inline void odd(V *z, const std::array<Pair<T>, R> &table) const {
-    constexpr int h = R / 2;
-    V sums[h], diffs[h], dc = z[0];
-    for (int k = 0; k < h; ++k) {
-      sums[k] = z[k + 1] + z[R - 1 - k];
-      diffs[k] = O::imaginary(z[k + 1] - z[R - 1 - k], 1);
-      dc += sums[k];
-    }
-    for (int j = 1; j <= h; ++j) {
-      V a = z[0], b = O::splat(0);
-      for (int k = 0; k < h; k++) {
-        auto root = table[j * (1 + k) % R];
-        a = O::madd(sums[k], O::splat(root.r), a);
-        b = O::madd(diffs[k], O::splat(root.i), b);
-      }
-      z[j] = a + b;
-      z[R - j] = a - b;
-    }
-    z[0] = dc;
-  }
-  template <int R> inline void butterfly(V *z) const {
-    if constexpr (R == 2) {
-      V a = z[0];
-      z[0] = a + z[1];
-      z[1] = a - z[1];
-    } else if constexpr (R == 3) {
-      V a = z[1] + z[2], b = z[1] - z[2];
-      V c = z[0] - O::splat(0.5) * a;
-      V d = O::imaginary(b, sign) * O::splat(0.86602540378443864676);
-      z[0] += a;
-      z[1] = c + d;
-      z[2] = c - d;
-    } else if constexpr (R == 4) {
-      V a = z[0] + z[2], b = z[0] - z[2], c = z[1] + z[3],
-        d = O::imaginary(z[1] - z[3], sign);
-      z[0] = a + c;
-      z[2] = a - c;
-      z[1] = b + d;
-      z[3] = b - d;
-    } else if constexpr (R == 5) {
-      V a = z[1] + z[4], b = z[2] + z[3];
-      V c = O::imaginary(z[1] - z[4], sign), d = O::imaginary(z[2] - z[3], sign);
-      V f = z[0] - O::splat(0.25) * (a + b),
-        g = O::splat(0.5590169943749474241) * (a - b);
-      V s = O::splat(0.95105651629515357212), t = O::splat(0.58778525229247312917);
-      V u = c * s + d * t, v = c * t - d * s;
-      z[0] += a + b;
-      z[1] = (f + g) + u;
-      z[4] = (f + g) - u;
-      z[2] = (f - g) + v;
-      z[3] = (f - g) - v;
-    } else if constexpr (R == 7) {
-      constexpr double c[] = {1,
-                              0.62348980185873353053,
-                              -0.22252093395631440429,
-                              -0.90096886790241912624,
-                              -0.90096886790241912624,
-                              -0.22252093395631440429,
-                              0.62348980185873353053};
-      constexpr double s[] = {0,
-                              0.78183148246802980871,
-                              0.97492791218182360702,
-                              0.43388373911755812048,
-                              -0.43388373911755812048,
-                              -0.97492791218182360702,
-                              -0.78183148246802980871};
-      V sums[3], diffs[3];
-      for (int k = 0; k < 3; k++) {
-        sums[k] = z[k + 1] + z[6 - k];
-        diffs[k] = O::imaginary(z[k + 1] - z[6 - k], sign);
-      }
-      for (int j = 1; j <= 3; j++) {
-        V a = z[0], b = O::splat(0);
-        for (int k = 0; k < 3; k++) {
-          a += O::splat(c[j * (k + 1) % 7]) * sums[k];
-          b += O::splat(s[j * (k + 1) % 7]) * diffs[k];
+  // Factor nine into two three-point transforms. Only the four
+  // nontrivial products between their digits need a rotation.
+  std::array<Pair<T>, 5> roots9;
+  inline void nine(V *z) const {
+    V a[3][3];
+    for (int i = 0; i < 3; i++) {
+      for (int k = 0; k < 3; k++)
+        a[i][k] = z[i + 3 * k];
+      small_dft<3, T>(a[i], sign);
+      if (i)
+        for (int j = 1; j < 3; j++) {
+          auto r = roots9[i * j];
+          a[i][j] = O::madd(O::imaginary(a[i][j], 1), O::splat(r.i),
+                            a[i][j] * O::splat(r.r));
         }
-        z[j] = a + b;
-        z[7 - j] = a - b;
-      }
-      z[0] += sums[0] + sums[1] + sums[2];
-    } else if constexpr (R == 9)
-      odd(z, roots9);
-    else if constexpr (R == 11)
-      odd(z, roots11);
-    else if constexpr (R == 13)
-      odd(z, roots13);
+    }
+    for (int t = 0; t < 3; t++) {
+      V b[] = {a[0][t], a[1][t], a[2][t]};
+      small_dft<3, T>(b, sign);
+      for (int k = 0; k < 3; k++)
+        z[t + 3 * k] = b[k];
+    }
+  }
+  template <int R> inline __attribute__((always_inline)) void butterfly(V *z) const {
+    if constexpr (R <= 7)
+      small_dft<R, T>(z, sign);
+    else if constexpr (R == 9)
+      nine(z);
+    else
+      odd<R, T>(z, sign);
   }
 
+  void start2(const T *x, T *dest) const {
+    int width = n / 2;
+    for (int j = 0; j < width; j += L) {
+      int i = std::min(j, width - L);
+      auto a = O::load(x + 2 * i), b = O::load(x + n + 2 * i);
+      auto c = a + b, d = a - b;
+      if constexpr (L == 2) {
+        O::store(dest + 4 * i, _mm256_permute2f128_pd(c, d, 0x20));
+        O::store(dest + 4 * i + 4, _mm256_permute2f128_pd(c, d, 0x31));
+      }
+    }
+  }
   void start4(const T *x, T *dest) const {
     int i = 0;
     for (; i + L <= n / 4; i += L) {
@@ -280,6 +455,8 @@ template <class T> class Interleaved final : public Kernel<T> {
       return stage<5, Scale, Tail>(p, src, dst);
     case 7:
       return stage<7, Scale, Tail>(p, src, dst);
+    case 9:
+      return stage<9, Scale, Tail>(p, src, dst);
     case 11:
       return stage<11, Scale, Tail>(p, src, dst);
     case 13:
@@ -290,14 +467,24 @@ template <class T> class Interleaved final : public Kernel<T> {
 public:
   Interleaved(int n, int sign, T scale, int first)
       : n(n), sign(sign), first(first), scale(scale), tmp(4 * n) {
-    if (first > 13)
+    // Limit the extra SIMD workspace. Repeating an incomplete group is
+    // too expensive for a single group using a wide odd butterfly.
+    constexpr int width_lanes = 32 / sizeof(T);
+    int groups = n / first;
+    if (first > 13 && first <= 4096 && groups >= width_lanes &&
+        rader_eligible(first) &&
+        (groups % width_lanes == 0 || groups >= 2 * width_lanes ||
+         ((first - 1) % 11 && (first - 1) % 13)))
+      rader = std::make_unique<BatchRader<T>>(first, sign);
+    else if (first > 13)
       inner = complex_plan<T>(first, sign, T(1));
-    if (first == 9)
-      prepare(roots9);
-    prepare(roots11);
-    prepare(roots13);
+    if (n % 9 == 0)
+      for (int j : {1, 2, 4})
+        roots9[j] = Pair<T>::root(sign * j, 9);
     int width = first;
-    for (int r : {4, 3, 5, 7, 11, 13, 2}) {
+    for (int r : {4, 9, 3, 5, 7, 11, 13, 2}) {
+      if (r == 9 && width < 4)
+        continue;
       while ((n / width) % r == 0) {
         passes.emplace_back(width, r, sign);
         width *= r;
@@ -308,7 +495,9 @@ public:
     T *a = tmp.data(), *b = a + 2 * n;
     // Gather the large-factor subtransforms into the first Stockham
     // digit. The remaining 2/3/5/7/11/13 stages are ordinary SIMD passes.
-    if (inner) {
+    if (rader)
+      rader->run(x, a, n / first);
+    else if (inner) {
       int groups = n / first;
       for (int j = 0; j < groups; j++) {
         for (int k = 0; k < first; k++)
@@ -317,6 +506,10 @@ public:
       }
     }
     switch (first) {
+    case 2:
+      if constexpr (L == 2)
+        start2(x, a);
+      break;
     case 4:
       start4(x, a);
       break;
@@ -336,7 +529,7 @@ public:
       start_odd<13>(x, a);
       break;
     }
-    if (first == 4)
+    if (first == 4 || (first == 2 && L == 2))
       finish<false>(a, b, out);
     else
       finish<true>(a, b, out);
@@ -356,6 +549,9 @@ public:
 } // namespace
 
 template <class T> KernelPtr<T> interleaved_plan(int n, int sign, T scale) {
+  if (scale == T(1))
+    if (auto result = short_plan<T>(n, sign))
+      return result;
   if (auto result = split_plan(n, sign, scale))
     return result;
   const int rest = residual(n);
@@ -369,8 +565,12 @@ template <class T> KernelPtr<T> interleaved_plan(int n, int sign, T scale) {
   int first = 0;
   if (n % 4 == 0)
     first = 4;
+  else if (n % 2 == 0 && Ops<T>::lanes == 2)
+    first = 2;
   else
-    for (int r : {5, 7, 9, 11, 13})
+    // Prefer a wider low digit when the following SIMD passes
+    // otherwise have to repeat a large fraction of their last packet.
+    for (int r : {9, 11, 13, 5, 7})
       if (n % r == 0 && n / r >= Ops<T>::lanes) {
         first = r;
         break;

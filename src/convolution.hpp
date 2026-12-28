@@ -1,5 +1,6 @@
 #pragma once
 #include "kernel.hpp"
+#include "rader.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <vector>
@@ -44,28 +45,10 @@ public:
   static bool available(int n) {
     // Below one full packed float kernel, a padded convolution can
     // avoid scalar fallbacks for very small odd factors.
-    if (n < (sizeof(T) == 4 ? 32 : 17) || residual(n - 1) != 1)
-      return false;
-    for (int i = 2; i <= n / i; i++)
-      if (n % i == 0)
-        return false;
-    return true;
+    return (sizeof(T) == 8 || n >= 32) && rader_eligible(n);
   }
   Rader(int n, int sign, T factor)
-      : m(n - 1), scale(factor), index(n), convolution(m) {
-    // Enumerate every nonzero index once. The final entry repeats
-    // index zero so that index[m-k] visits the inverse permutation.
-    index[0] = 1;
-    for (int step = 2; step < n; step++) {
-      int i = 1;
-      for (; i <= m; i++) {
-        index[i] = int(std::int64_t(index[i - 1]) * step % n);
-        if (index[i] == 1)
-          break;
-      }
-      if (i == m)
-        break;
-    }
+      : m(n - 1), scale(factor), index(rader_indices(n)), convolution(m) {
     for (int k = 0; k < m; k++)
       Z::root(sign * index[k], n).store(convolution.work.data() + 2 * k);
     convolution.prepare(T(1));

@@ -1,5 +1,6 @@
 #pragma once
 #include "fft.hpp"
+#include "final8.hpp"
 
 namespace wtfft::simd {
 // Four-point decimation in time. Pack pairs of adjacent inputs before the
@@ -78,7 +79,9 @@ class Packed {
   pass(Z *__restrict src, Z *__restrict dst, double *__restrict out,
        const Roots *__restrict w, const Z *__restrict last, double factor) {
     constexpr int width = W / 4;
-    if constexpr (2 * W == N) {
+    if constexpr (8 * W == N) {
+      columns::final8<width, Swap, Scale>(src, out, last, _mm256_set1_pd(factor));
+    } else if constexpr (2 * W == N) {
       for (int i = 0; i < width; ++i) {
         Z a = src[i], b = times(src[i + width], last[i]);
         output<Swap, Scale>(out + 8 * i, {a.r + b.r, a.i + b.i}, factor);
@@ -130,11 +133,16 @@ public:
       scratch.resize(n / 2);
     weights.reserve(n / 12);
     int width = 4;
-    for (; width <= n / 4; width *= 4)
+    for (; width <= n / 4 && 8 * width != n; width *= 4)
       for (int i = 0; i < width; i += 4)
         weights.push_back({phases(i, 1, width * 4), phases(i, 2, width * 4),
                            phases(i, 3, width * 4)});
-    if (width < n) {
+    if (width * 8 == n) {
+      tail.reserve(7 * width / 4);
+      for (int k = 0; k < width; k += 4)
+        for (int t = 1; t <= 7; t++)
+          tail.push_back(phases(k, t, n));
+    } else if (width < n) {
       tail.reserve(width / 4);
       for (int i = 0; i < width; i += 4)
         tail.push_back(phases(i, 1, 2 * width));

@@ -65,6 +65,16 @@ WTFFT_API int wtfft_execute(wtfft_plan *plan, const void *input,
 WTFFT_API int wtfft_many(wtfft_plan *plan, const void *input, void *output,
                          size_t count) WTFFT_NOEXCEPT;
 
+/* As above, with byte distances between the starts of whole transforms.
+ * Samples within a transform remain contiguous. Separate read-only input
+ * frames may overlap, including distance zero. Output frames must not
+ * overlap. The full input and output spans, including gaps, must be disjoint
+ * or have the same base and distance with enough space for in-place rows.
+ * Distances are ignored for fewer than two transforms. */
+WTFFT_API int wtfft_many_strided(wtfft_plan *plan, const void *input, void *output,
+                                 size_t count, size_t input_distance,
+                                 size_t output_distance) WTFFT_NOEXCEPT;
+
 #ifdef __cplusplus
 }
 #endif

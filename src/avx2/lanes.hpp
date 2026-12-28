@@ -109,7 +109,8 @@ template <> struct Roots<13> {
                                     0.6631226582407952,
                                     0.23931566428755777};
 };
-template <int R, class T> inline void dft(Complex<T> *z) {
+template <int R, class T>
+inline __attribute__((always_inline)) void dft(Complex<T> *z) {
   using Z = Complex<T>;
   if constexpr (R == 2) {
     auto a = z[0];
@@ -128,6 +129,19 @@ template <int R, class T> inline void dft(Complex<T> *z) {
     z[2] = a - c;
     z[1] = {b.r - d.i, b.i + d.r};
     z[3] = {b.r + d.i, b.i - d.r};
+  } else if constexpr (R == 6) {
+    // The Good-Thomas factorization of six folds three sums and
+    // differences into two three-point DFTs. No rotations are needed.
+    Z even[3] = {z[0] + z[3], z[2] + z[5], z[4] + z[1]};
+    Z odd[3] = {z[0] - z[3], z[2] - z[5], z[4] - z[1]};
+    dft<3>(even);
+    dft<3>(odd);
+    z[0] = even[0];
+    z[4] = even[1];
+    z[2] = even[2];
+    z[3] = odd[0];
+    z[1] = odd[1];
+    z[5] = odd[2];
   } else if constexpr (R == 5) {
     Z a = z[1] + z[4], b = z[2] + z[3], c = z[1] - z[4], d = z[2] - z[3];
     Z f = add_scaled<T>(z[0], a + b, -.25);
@@ -151,8 +165,10 @@ template <int R, class T> inline void dft(Complex<T> *z) {
       diffs[k] = z[k + 1] - z[R - 1 - k];
       dc = dc + sums[k];
     }
+#pragma GCC unroll 6
     for (int j = 1; j <= h; j++) {
       Z a = z[0], b = {};
+#pragma GCC unroll 6
       for (int k = 0; k < h; k++) {
         int f = j * (k + 1) % R;
         int index = f > h ? R - f : f;

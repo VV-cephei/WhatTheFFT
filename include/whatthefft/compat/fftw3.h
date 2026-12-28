@@ -47,6 +47,9 @@ template <class T> struct BoundPlan {
   void *input = nullptr, *output = nullptr;
   size_t count = 0, dx = 0, dy = 0;
   wtfft_kind kind = WTFFT_C2C;
+  // The new-array API may switch between separate and in-place buffers.
+  // Both layouts are fixed by the plan, so select one at execution.
+  bool contiguous = false, inplace_contiguous = false;
   std::mutex mutex;
   void run(void *in, void *out) {
     if (count == 0)
@@ -56,27 +59,11 @@ template <class T> struct BoundPlan {
       return;
     }
     std::lock_guard<std::mutex> guard(mutex);
-    size_t a = wtfft_input_bytes(kernel.get()), b = wtfft_output_bytes(kernel.get());
-    if (in == out) {
-      if (count > 1 && (dx != dy || dx < std::max(a, b))) {
-        errno = EINVAL;
-        return;
-      }
-      a = b = std::max(a, b);
-    }
-    if (count == 1 || (dx == a && dy == b)) {
-      if (int e = wtfft_many(kernel.get(), in, out, count))
-        errno = e;
-      return;
-    }
-    auto x = static_cast<unsigned char *>(in);
-    auto y = static_cast<unsigned char *>(out);
-    for (size_t i = 0; i < count; i++) {
-      if (int e = wtfft_execute(kernel.get(), x + i * dx, y + i * dy)) {
-        errno = e;
-        return;
-      }
-    }
+    bool packed = in == out ? inplace_contiguous : contiguous;
+    int e = packed ? wtfft_many(kernel.get(), in, out, count)
+                   : wtfft_many_strided(kernel.get(), in, out, count, dx, dy);
+    if (e)
+      errno = e;
   }
 };
 
@@ -126,6 +113,9 @@ template <class T> struct API {
                       std::max(p->dx, p->dy) > size_t(PTRDIFF_MAX) / p->count ||
                       (in && in == out && p->dx != p->dy)))
       return bad();
+    p->contiguous = count <= 1 || (p->dx == a && p->dy == b);
+    p->inplace_contiguous =
+        count <= 1 || (p->dx == p->dy && p->dx == std::max(a, b));
     return p.release();
   }
   static P many(int rank, const int *n, int count, C *x, const int *ie, int is,

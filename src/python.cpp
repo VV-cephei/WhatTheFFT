@@ -125,6 +125,8 @@ int strided(Handle &h, const Py_buffer &x, const Py_buffer &y, size_t rows,
   const auto n = x.shape[x.ndim - 1];
   const size_t dx = wtfft_input_bytes(h.plan), dy = wtfft_output_bytes(h.plan);
   const size_t width = wtfft_batch_width(h.plan);
+  if (stride == x.itemsize && step >= 0)
+    return wtfft_many_strided(h.plan, x.buf, y.buf, rows, size_t(step), dy);
   bool copy = stride != x.itemsize || (width > 1 && rows >= width);
   if (copy && !scratch) {
     scratch.reset(new (std::nothrow) T[width * dx / sizeof(T)]);

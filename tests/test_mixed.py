@@ -83,3 +83,80 @@ def test_prime_and_composite_fallbacks(n, dtype):
         check_rows(wt.rfft(x, norm=norm), sp.rfft(x, norm=norm))
         half = z[:, : n // 2 + 1]
         check_rows(wt.irfft(half, n=n, norm=norm), sp.irfft(half, n=n, norm=norm))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("n", [45, 273, 324, 675, 735])
+def test_singleton_dimensions_preserve_batching(n, dtype):
+    rng = np.random.default_rng(42)
+    x = rng.normal(size=(17, n)).astype(dtype)
+    for inverse in (True, False):
+        flat = wt.Plan(n, inverse=inverse, real=True, dtype=dtype)
+        src = sp.rfft(x) if inverse else x
+        expected = x if inverse else sp.rfft(x)
+        for shape in ((1, n), (1, 1, n)):
+            plan = wt.Plan(shape, inverse=inverse, real=True, dtype=dtype)
+            assert plan.batch_width == flat.batch_width
+            y = plan(src.reshape((17,) + plan.input_shape))
+            check_rows(y.reshape(expected.shape), expected)
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize(
+    "n", [16, 45, 63, 75, 104, 136, 273, 315, 324, 584, 675, 978, 9125]
+)
+def test_complex_batch_isolation(n, dtype):
+    rng = np.random.default_rng(n)
+    raw = rng.normal(size=(17, n + 3, 2)).astype(np.empty((), dtype).real.dtype)
+    x = raw.view(dtype).reshape(17, -1)[:, :n]
+    x *= np.resize(np.array([2**30, 2.0**-30, 0, 1], dtype=dtype), len(x))[:, None]
+    f = wt.Plan(n, dtype=dtype, norm="ortho")
+    b = wt.Plan(n, dtype=dtype, inverse=True, norm="ortho")
+    assert f.batch_width == b.batch_width
+    for source in (x, x[::-1], x[:, ::-1], np.broadcast_to(x[0], x.shape)):
+        expected = sp.fft(source, norm="ortho")
+        check_rows(f(source), expected)
+        check_rows(b(expected), source)
+    source = x.copy()
+    source[3, 0] = np.nan
+    indices = np.arange(len(source)) != 3
+    y = f(source)
+    check_rows(y[indices], sp.fft(source[indices], norm="ortho"))
+    check_rows(b(y)[indices], source[indices])
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("n", [16, 24, 45, 96, 210, 315, 324, 675, 1536])
+def test_overlapping_frames_and_padding(n, dtype):
+    rng = np.random.default_rng(n)
+    signal = rng.normal(size=10 * n).astype(dtype)
+    original = signal.copy()
+    frames = np.lib.stride_tricks.sliding_window_view(signal, n)[:: n // 2]
+    forward = wt.Plan(n, real=True, dtype=dtype)
+    inverse = wt.Plan(n, real=True, inverse=True, dtype=dtype)
+    z = forward(frames)
+    check_rows(z, sp.rfft(frames))
+    padded = np.pad(z, ((0, 0), (0, 5)))[:, :-5]
+    check_rows(inverse(padded), frames)
+    np.testing.assert_array_equal(original, signal)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "n"),
+    [
+        (np.complex128, n)
+        for n in (24, 40, 48, 72, 80, 96, 120, 144, 160, 192, 200, 216, 240)
+    ]
+    + [
+        (np.complex64, n) for n in (48, 96, 144, 192, 240, 288, 320, 384, 400, 432, 480)
+    ],
+)
+def test_unscaled_short_mixed(n, dtype):
+    # Both directions use the compact schedule only when scale is one.
+    # A one-row plan cannot delegate to a grouped transform.
+    rng = np.random.default_rng(n)
+    x = (rng.normal(size=n) + 1j * rng.normal(size=n)).astype(dtype)
+    original = x.copy()
+    check_rows(wt.fft(x, norm="none"), sp.fft(x))
+    check_rows(wt.ifft(x, norm="none"), sp.ifft(x, norm="forward"))
+    np.testing.assert_array_equal(original, x)

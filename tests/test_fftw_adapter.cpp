@@ -78,9 +78,41 @@ static void test_grid() {
   fftw_free(bins);
 }
 
+static void test_padded_batched_spectra() {
+  int n = 315, count = 17;
+  auto x = fftwf_alloc_real(n * count);
+  auto y = fftwf_alloc_complex(n * count);
+  require(x && y);
+  for (int i = 0; i < n * count; i++) {
+    x[i] = float(i % 37) - 18.0f;
+    y[i][0] = 71;
+    y[i][1] = -12;
+  }
+  auto f = fftwf_plan_many_dft_r2c(1, &n, count, x, nullptr, 1, n, y, nullptr, 1, n,
+                                   FFTW_ESTIMATE);
+  auto b = fftwf_plan_many_dft_c2r(1, &n, count, y, nullptr, 1, n, x, nullptr, 1, n,
+                                   FFTW_ESTIMATE);
+  require(f && b);
+  fftwf_execute(f);
+  fftwf_execute(b);
+  for (int i = 0; i < n * count; i++) {
+    require(std::abs(x[i] / n - (float(i % 37) - 18.0f)) < 2e-5f);
+    if (i % n > n / 2)
+      require(y[i][0] == 71 && y[i][1] == -12);
+  }
+  errno = 0;
+  fftwf_execute_dft_r2c(f, reinterpret_cast<float *>(y), y);
+  require(errno == EINVAL);
+  fftwf_destroy_plan(f);
+  fftwf_destroy_plan(b);
+  fftwf_free(x);
+  fftwf_free(y);
+}
+
 int main() {
   test_pencils();
   test_sdr();
+  test_padded_batched_spectra();
   test_grid();
   int n = 8;
   require(!fftw_plan_many_dft(1, &n, 2, nullptr, nullptr, 2, n, nullptr, nullptr, 1,

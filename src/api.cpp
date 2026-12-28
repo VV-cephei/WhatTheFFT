@@ -8,16 +8,34 @@
 #include <limits>
 #include <type_traits>
 
+// Keep the batch loops and multidimensional traversal out of the small
+// single-transform entry point, including their register saves and restores.
+#if defined(__GNUC__) || defined(__clang__)
+#define WTFFT_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define WTFFT_NOINLINE __declspec(noinline)
+#else
+#define WTFFT_NOINLINE
+#endif
+
 namespace wtfft {
 template <class T> KernelPtr<T> complex_plan(int n, int sign, T scale) {
 #ifdef WTFFT_HAVE_AVX2
   if (n >= 8 && has_avx2()) {
+    if (n == 16)
+      return sixteen_plan(sign, scale, false);
+    if (n >= (1 << 18))
+      if (auto kernel = matrix_plan(n, sign, scale, false))
+        return kernel;
     if constexpr (std::is_same_v<T, double>) {
       if (n >= 16 && n <= WTFFT_MAX_LENGTH && !(n & (n - 1)))
         return avx2_plan(n, sign, scale);
     } else if (n >= 32 && n <= 65536 && !(n & (n - 1))) {
       return single_plan(n, sign, scale);
     }
+    if (n <= 512 && scale == T(1))
+      if (auto kernel = compact_plan<T>(n, sign))
+        return kernel;
     if (auto kernel = interleaved_plan(n, sign, scale))
       return kernel;
   }
@@ -29,6 +47,28 @@ template <class T> KernelPtr<T> complex_plan(int n, int sign, T scale) {
     return std::make_unique<Bluestein<T>>(n, sign, scale);
   return std::make_unique<Mixed<T>>(n, sign, scale, factors);
 }
+template <class T> KernelPtr<T> real_plan(int n, int sign, T scale) {
+#ifdef WTFFT_HAVE_AVX2
+  if (has_avx2()) {
+    if (n == 16)
+      return sixteen_plan(sign, scale, true);
+    if (sign < 0 && n >= (1 << 19)) {
+      if constexpr (std::is_same_v<T, double>)
+        if (!(n & (n - 1)))
+          return striped_real_plan(n, scale);
+      if (auto kernel = matrix_plan(n, sign, scale, true))
+        return kernel;
+    }
+    if (auto p = decimation_plan<T>(n, sign, scale))
+      return p;
+  }
+#endif
+  if ((n & 1) && n >= 17 && n == residual(n) && !Rader<T>::available(n))
+    return std::make_unique<Bluestein<T>>(n, sign, scale, true);
+  return std::make_unique<Real<T>>(n, sign, scale);
+}
+template KernelPtr<float> real_plan(int, int, float);
+template KernelPtr<double> real_plan(int, int, double);
 } // namespace wtfft
 
 struct wtfft_plan {
@@ -48,16 +88,25 @@ namespace wtfft {
 template <class T> struct Axis {
   size_t n, stride, block, pitch;
   KernelPtr<T> kernel;
+  std::unique_ptr<RowGroup<T>> columns;
   Axis(int length, size_t step, int sign)
       : n(length), stride(step),
         block(std::min(step, std::clamp(size_t(131072) / (2 * n * sizeof(T)),
                                         size_t(1), size_t(16)))),
         pitch(n + 64 / (2 * sizeof(T))),
-        kernel(complex_plan<T>(length, sign, T(1))) {}
+        kernel(complex_plan<T>(length, sign, T(1))) {
+#ifdef WTFFT_HAVE_AVX2
+    if (has_avx2())
+      columns = axis_plan<T>(length, sign, stride);
+#endif
+  }
   size_t capacity() const { return 2 * block * pitch; }
   void run(const T *input, T *output, size_t total, T *tile) {
     for (size_t i = 0; i < total; i += n * stride) {
-      for (size_t j = 0; j < stride; j += block) {
+      size_t done = columns ? columns->run(input + 2 * i, output + 2 * i, 2 * stride,
+                                           2 * stride, stride)
+                            : 0;
+      for (size_t j = done; j < stride; j += block) {
         size_t b = std::min(block, stride - j);
         const T *p = input + 2 * (i + j);
         T *q = output + 2 * (i + j);
@@ -99,21 +148,12 @@ template <class T> struct Transform final : wtfft_plan {
     bins = kind == WTFFT_C2C ? n : n / 2 + 1;
     in_step = kind == WTFFT_R2C ? n : 2 * bins;
     out_step = kind == WTFFT_C2R ? n : 2 * bins;
-    if (kind == WTFFT_C2C)
-      last = complex_plan<T>(n, sign, scale);
-    else {
-      const int rest = residual(n);
-      if ((n & 1) && n >= 17 && n == rest && !Rader<T>::available(n))
-        last = std::make_unique<Bluestein<T>>(n, sign, scale, true);
-      else
-        last = std::make_unique<Real<T>>(n, sign, scale);
-    }
+    last =
+        kind == WTFFT_C2C ? complex_plan(n, sign, scale) : real_plan(n, sign, scale);
 #ifdef WTFFT_HAVE_AVX2
-    if (kind != WTFFT_C2C && has_avx2()) {
-      grouped = group_plan<T>(n, sign, scale);
-      if (grouped && rank == 1)
-        batch_width = 32 / sizeof(T);
-    }
+    if (has_avx2())
+      grouped = kind == WTFFT_C2C ? complex_group_plan(n, sign, scale)
+                                  : group_plan(n, sign, scale);
 #endif
     size_t capacity = 0;
     for (int d = rank - 2; d >= 0; --d) {
@@ -124,6 +164,10 @@ template <class T> struct Transform final : wtfft_plan {
       capacity = std::max(capacity, axis.capacity());
       rows *= shape[d];
     }
+    // A row-only transform may arrive as (1,n) or (1,1,n). Those
+    // singleton axes leave the input layout and group width unchanged.
+    if (grouped && rows == 1)
+      batch_width = 32 / sizeof(T);
     input = rows * in_step * sizeof(T);
     output = rows * out_step * sizeof(T);
     // The alignment of an object type is a power of two. Keep division
@@ -145,20 +189,24 @@ template <class T> struct Transform final : wtfft_plan {
     auto y = static_cast<T *>(dst);
     if (rows == 1)
       return last->run(x, y);
+    run_axes(x, y);
+  }
+  WTFFT_NOINLINE void run_axes(const T *x, T *y) {
+    const bool inplace = x == y;
     if (kind == WTFFT_C2R) {
       // Gather directly from the caller on the first pass. Writing to
       // separate storage preserves the input without a full-array copy.
-      T *z = x == y ? y : spectrum.data();
+      T *z = inplace ? y : spectrum.data();
       for (auto &axis : axes) {
         axis.run(x, z, rows * bins, tile.data());
         x = z;
       }
-      size_t step = src == dst ? in_step : out_step;
+      size_t step = inplace ? in_step : out_step;
       size_t done = grouped ? grouped->run(z, y, in_step, step, rows) : 0;
       for (size_t i = done; i < rows; i++)
         last->run(z + i * in_step, y + i * step);
     } else {
-      size_t step = src == dst ? out_step : in_step;
+      size_t step = inplace ? out_step : in_step;
       size_t done = grouped ? grouped->run(x, y, step, out_step, rows) : 0;
       for (size_t i = done; i < rows; i++)
         last->run(x + i * step, y + i * out_step);
@@ -223,6 +271,18 @@ size_t wtfft_batch_width(const wtfft_plan *p) noexcept {
 const char *wtfft_backend(const wtfft_plan *p) noexcept {
   return p ? p->backend() : nullptr;
 }
+static WTFFT_NOINLINE int execute_batch(wtfft_plan *p, const void *in, void *out,
+                                        size_t count, size_t dx,
+                                        size_t dy) noexcept {
+  auto x = static_cast<const unsigned char *>(in);
+  auto y = static_cast<unsigned char *>(out);
+  const auto done = p->batch_width > 1 && count >= p->batch_width
+                        ? p->group(in, out, dx, dy, count)
+                        : 0;
+  for (size_t i = done; i < count; ++i)
+    p->run(x + i * dx, y + i * dy);
+  return 0;
+}
 int wtfft_many(wtfft_plan *p, const void *in, void *out, size_t count) noexcept {
   if (!p)
     return EINVAL;
@@ -239,15 +299,29 @@ int wtfft_many(wtfft_plan *p, const void *in, void *out, size_t count) noexcept 
     return 0;
   }
   const size_t longest = std::max(p->input, p->output);
-  auto x = static_cast<const unsigned char *>(in);
-  auto y = static_cast<unsigned char *>(out);
-  size_t dx = a == b ? longest : p->input, dy = a == b ? longest : p->output;
-  const auto done = p->batch_width > 1 && count >= p->batch_width
-                        ? p->group(in, out, dx, dy, count)
-                        : 0;
-  for (size_t i = done; i < count; ++i)
-    p->run(x + i * dx, y + i * dy);
-  return 0;
+  return execute_batch(p, in, out, count, a == b ? longest : p->input,
+                       a == b ? longest : p->output);
+}
+int wtfft_many_strided(wtfft_plan *p, const void *in, void *out, size_t count,
+                       size_t dx, size_t dy) noexcept {
+  if (count < 2)
+    return wtfft_many(p, in, out, count);
+  if (!p || !in || !out)
+    return EINVAL;
+  const auto a = reinterpret_cast<std::uintptr_t>(in);
+  const auto b = reinterpret_cast<std::uintptr_t>(out);
+  if (((a | b | dx | dy) & p->alignment_mask) || dy < p->output ||
+      (a == b && (dx != dy || dx < p->input)))
+    return EINVAL;
+  // Check the bounding spans before forming any offset. A zero input
+  // distance broadcasts one read-only frame to an entire output batch.
+  if (dx > (PTRDIFF_MAX - p->input) / (count - 1) ||
+      dy > (PTRDIFF_MAX - p->output) / (count - 1))
+    return EINVAL;
+  if ((a < b && b - a < (count - 1) * dx + p->input) ||
+      (b < a && a - b < (count - 1) * dy + p->output))
+    return EINVAL;
+  return execute_batch(p, in, out, count, dx, dy);
 }
 int wtfft_execute(wtfft_plan *p, const void *in, void *out) noexcept {
   return wtfft_many(p, in, out, 1);

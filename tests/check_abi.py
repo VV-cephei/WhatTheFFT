@@ -29,7 +29,7 @@ def library(path):
     return lib
 
 
-def check(lib, shape, dtype, kind, sign, rng, batch=2):
+def check(lib, shape, dtype, kind, sign, rng, batch=2, unscaled=False):
     # NumPy 1.x caps rank at 32 including the batch axis. A leading
     # singleton has no effect on a DFT. Keep the full rank for the C plan.
     reference_shape = shape[1:] if len(shape) == 32 and shape[0] == 1 else shape
@@ -37,7 +37,7 @@ def check(lib, shape, dtype, kind, sign, rng, batch=2):
     axes = tuple(range(1, len(full)))
     compact = full[:-1] + (full[-1] // 2 + 1,)
     complex_dtype = np.complex64 if dtype == np.float32 else np.complex128
-    scale = 0.25 if sign < 0 else 1 / np.prod(shape)
+    scale = 1.0 if unscaled else (0.25 if sign < 0 else 1 / np.prod(shape))
     src = rng.standard_normal(compact if kind == 2 else full)
     if kind != 1:
         src = (src + 1j * rng.standard_normal(src.shape)).astype(complex_dtype)
@@ -51,7 +51,7 @@ def check(lib, shape, dtype, kind, sign, rng, batch=2):
     elif sign < 0:
         ref = np.fft.fftn(src, axes=axes) * scale
     else:
-        ref = np.fft.ifftn(src, axes=axes)
+        ref = np.fft.ifftn(src, axes=axes, norm="forward" if unscaled else "backward")
     out_type = dtype if kind == 2 else complex_dtype
     dest = np.empty(ref.shape, dtype=out_type)
     dims = (ct.c_int * len(shape))(*shape)
@@ -62,7 +62,7 @@ def check(lib, shape, dtype, kind, sign, rng, batch=2):
     try:
         width = lib.wtfft_batch_width(plan)
         assert width >= 1
-        if len(shape) != 1:
+        if any(n != 1 for n in shape[:-1]):
             assert width == 1
         assert batch * lib.wtfft_input_bytes(plan) == src.nbytes
         assert batch * lib.wtfft_output_bytes(plan) == dest.nbytes
@@ -130,6 +130,13 @@ def main():
             for s in (2, 3, 5, 7, 11, 13, 17):
                 for base in (16, 27, 70, 125, 243):
                     lengths.add(base * r * s)
+        # Exercise large mixed-radix matrix plans with different packet
+        # boundaries. Keep the command-line cap on these memory-heavy cases.
+        lengths.update(
+            n
+            for n in (393216, 786432, 1000000, 1536000, 2048000)
+            if n <= (1 << args.max_power)
+        )
         for m in range(11, min(17, args.max_power) + 1):
             lengths.update(((1 << m) - 1, (1 << m) + 1))
     shapes = [(n,) for n in sorted(lengths)] + [
@@ -176,6 +183,10 @@ def main():
         shape, dtype, op = case
         try:
             check(lib, shape, dtype, *op, rng)
+            # Short unscaled complex transforms use different schedules.
+            if args.full and len(shape) == 1 and shape[0] <= 512 and op[0] == 0:
+                check(lib, shape, dtype, *op, rng, batch=1, unscaled=True)
+                count += 1
             if (
                 args.full
                 and len(shape) == 1
@@ -186,18 +197,26 @@ def main():
                     3,
                     5,
                     11,
+                    16,
                     32,
                     45,
                     70,
                     77,
                     90,
+                    96,
+                    136,
                     143,
+                    240,
                     251,
                     256,
+                    273,
                     315,
                     324,
                     420,
                     480,
+                    584,
+                    675,
+                    978,
                     1000,
                     1024,
                     4093,

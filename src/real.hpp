@@ -27,12 +27,13 @@ template <class T> class Real final : public Kernel<T> {
   void forward(const T *x, T *out) {
     // Interpret consecutive pairs as x_even + i*x_odd. Mirrored bins
     // recover the two half-size spectra using one complex FFT.
-    fft->run(x, buf.data());
-    const T *a = buf.data();
-    out[0] = (a[0] + a[1]) * scale;
-    out[2 * m] = (a[0] - a[1]) * scale;
+    fft->run(x, out);
+    // The compact result has room for the whole complex FFT. Each
+    // mirrored pair is loaded before either of its bins is overwritten.
+    out[2 * m] = (out[0] - out[1]) * scale;
+    out[0] = (out[0] + out[1]) * scale;
     out[1] = out[2 * m + 1] = 0;
-    combine(a, out, scale * T(0.5));
+    combine(out, out, scale * T(0.5));
   }
 
   void backward(const T *x, T *out) {
@@ -73,7 +74,8 @@ template <class T> class Real final : public Kernel<T> {
 public:
   Real(int n, int sign, T scale)
       : n(n), m(n / 2), scale(scale), inverse(sign > 0),
-        fft(complex_plan<T>((n & 1) ? n : m, sign, T(1))), buf((n & 1) ? 2 * n : n) {
+        fft(complex_plan<T>((n & 1) ? n : m, sign, T(1))),
+        buf((n & 1) ? 2 * n : (sign > 0 ? n : 0)) {
     if (!(n & 1)) {
       rotation.resize(2 * (m / 2 + 1));
       for (int k = 1; k <= m / 2; k++) {

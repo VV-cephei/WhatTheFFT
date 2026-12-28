@@ -1,5 +1,6 @@
 #include "packed.hpp"
 #include "single.hpp"
+#include <cstdint>
 namespace wtfft {
 namespace {
 using simd::load;
@@ -9,7 +10,7 @@ using single::rotate;
 
 // The first pass packs four double or eight float bins in the order
 // needed by the final interleaved stores. Intermediate Stockham stages
-// keep separate real and imaginary vectors and support factors 2,3,5,7.
+// keep separate real and imaginary vectors for all supported small radices.
 template <class T> class Split final : public Kernel<T> {
   static constexpr int L = 32 / sizeof(T);
   using Z = lane::Complex<T>;
@@ -39,14 +40,16 @@ template <class T> class Split final : public Kernel<T> {
 
 public:
   Split(int n, int sign, T scale)
-      : n(n), swap(sign < 0), factor(scale), tmp(2 * n / L) {
+      : n(n), swap(sign < 0), factor(scale), tmp(2 * n / L + (n >= 1024 ? 4 : 0)) {
     int width = L;
-    // Put a lone factor of two first, leaving pairs for radix four.
+    // Fuse an unpaired factor of two with three when possible,
+    // keeping pairs of twos for radix four.
     if (__builtin_ctz(n / L) % 2) {
-      passes.emplace_back(width, 2);
-      width *= 2;
+      int r = n % 3 == 0 ? 6 : 2;
+      passes.emplace_back(width, r);
+      width *= r;
     }
-    for (int r : {3, 4, 5, 7})
+    for (int r : {3, 4, 5, 7, 11, 13})
       while (n / width % r == 0) {
         passes.emplace_back(width, r);
         width *= r;
@@ -98,7 +101,10 @@ private:
       RADIX(3);
       RADIX(4);
       RADIX(5);
+      RADIX(6);
       RADIX(7);
+      RADIX(11);
+      RADIX(13);
 #undef RADIX
     }
   }
@@ -116,6 +122,18 @@ private:
   }
   template <bool Swap> void execute(const T *x, T *y) {
     auto a = tmp.data(), b = a + n / L;
+    // Loads at the same offset as a recent store on a different page
+    // can stall the last pass. Move both work arrays by four cache lines
+    // when the output starts immediately ahead of the final input.
+    if (n >= 1024 && passes.back().width % 64 == 0) {
+      auto src = (passes.size() & 1) ? a : b;
+      auto delta = reinterpret_cast<std::uintptr_t>(y) -
+                   reinterpret_cast<std::uintptr_t>(src);
+      if (((delta + 32u) & 4095u) < 192) {
+        a += 4;
+        b += 4;
+      }
+    }
     start<Swap>(x, a);
     for (size_t j = 0; j + 1 < passes.size(); j++) {
       if (j == 0)
@@ -143,11 +161,7 @@ template <class T> KernelPtr<T> split_plan(int n, int sign, T scale) {
   // eight-bin float transpose can outweigh the vector arithmetic.
   if (sizeof(T) == 4 ? (n < 96 || n % 8) : (n < 8 || n % 4))
     return {};
-  int r = n;
-  for (int k : {2, 3, 5, 7})
-    while (r % k == 0)
-      r /= k;
-  if (r != 1)
+  if (residual(n) != 1)
     return {};
   return std::make_unique<Split<T>>(n, sign, scale);
 }

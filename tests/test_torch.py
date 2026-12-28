@@ -90,3 +90,21 @@ def test_fallback_and_real_promotion():
     with WhatTheFFT(strict=True):
         with pytest.raises(NotImplementedError):
             torch.fft.fft(x, out=out)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("n", [45, 96, 315, 324, 978])
+def test_overlapping_frame_adjoint(n, dtype):
+    gen = torch.Generator().manual_seed(n)
+    x = torch.randn(10 * n, dtype=dtype, generator=gen, requires_grad=True)
+    frames = x.unfold(0, n, n // 2)
+    expected = torch.fft.rfft(frames, norm="ortho")
+    with WhatTheFFT(strict=True) as mode:
+        y = torch.fft.rfft(frames, norm="ortho")
+        assert mode.calls == 1
+    tol = 2e-5 if dtype == torch.float32 else 1e-11
+    torch.testing.assert_close(y, expected, rtol=tol, atol=tol)
+    w = torch.randn(y.shape, dtype=y.dtype, generator=gen)
+    want = torch.autograd.grad(expected, x, w, retain_graph=True)[0]
+    got = torch.autograd.grad(y, x, w)[0]
+    torch.testing.assert_close(got, want, rtol=tol, atol=tol)

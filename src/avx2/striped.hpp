@@ -16,9 +16,13 @@ template <int... Stages> struct Striped {
   std::vector<Weight> w, coarse;
   std::vector<Z> fine;
   static constexpr int group = 32;
-  explicit Striped(int length)
-      : n(length), b(n / A), pitch(b + 4), rows(b == 2048 ? 64 : 16), row(b), tmp(A),
-        alt(A), mid(2 * A * pitch + 8), buf(2 * rows * pitch + 8) {
+  static constexpr int real_rows = 8;
+  explicit Striped(int length, bool real = false)
+      : n(length), b(n / A), pitch(b + 4), rows(real        ? 2 * real_rows
+                                                : b == 2048 ? 64
+                                                            : 16),
+        row(b), tmp(A), alt(A), mid(2 * A * pitch + 8),
+        buf(2 * (rows + (real ? 1 : 0)) * pitch + 8) {
     static_assert(A == 128 || A == 256 || A == 512 || A == 1024);
     if (A * b != n || b % group)
       throw std::invalid_argument("matrix length");

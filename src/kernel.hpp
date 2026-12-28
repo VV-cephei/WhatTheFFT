@@ -31,6 +31,11 @@ enum class Product { plain, conjugate_input, conjugate_output };
 
 #ifdef WTFFT_HAVE_AVX2
 template <class T> std::unique_ptr<RowGroup<T>> group_plan(int n, int sign, T scale);
+template <class T>
+std::unique_ptr<RowGroup<T>> axis_plan(int n, int sign, size_t stride);
+template <class T>
+std::unique_ptr<RowGroup<T>> complex_group_plan(int n, int sign, T factor);
+template <class T> KernelPtr<T> decimation_plan(int n, int sign, T scale);
 template <class T> KernelPtr<T> split_plan(int n, int sign, T scale);
 template <Product mode, class T>
 void vector_product(const T *input, const T *weights, T *output, int n);
@@ -38,10 +43,15 @@ inline bool has_avx2() noexcept {
   return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
 }
 template <class T> void avx2_pairs(const T *x, T *out, const T *rot, int m, T scale);
+template <class T> KernelPtr<T> compact_plan(int n, int sign);
+template <class T> KernelPtr<T> matrix_plan(int n, int sign, T scale, bool real);
+template <class T> KernelPtr<T> sixteen_plan(int sign, T scale, bool real);
+KernelPtr<double> striped_real_plan(int n, double scale);
 KernelPtr<double> avx2_plan(int n, int sign, double scale);
 KernelPtr<float> single_plan(int n, int sign, float factor);
 template <class T> KernelPtr<T> interleaved_plan(int n, int sign, T scale);
 #endif
+template <class T> KernelPtr<T> real_plan(int n, int sign, T scale);
 template <class T> KernelPtr<T> complex_plan(int n, int sign, T scale);
 
 // Keep external arrays as interleaved scalars. No casts to an unrelated
