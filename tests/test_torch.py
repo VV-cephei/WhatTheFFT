@@ -19,12 +19,18 @@ from whatthefft.torch_backend import WhatTheFFT  # noqa: E402
         "ifftn",
         "rfftn",
         "irfftn",
+        "hfft",
+        "ihfft",
+        "hfft2",
+        "ihfft2",
+        "hfftn",
+        "ihfftn",
     ],
 )
 @pytest.mark.parametrize("norm", [None, "ortho", "forward"])
 @pytest.mark.parametrize("single", [False, True])
 def test_forward_and_adjoint(name, norm, single):
-    real = name.startswith("r")
+    real = name.startswith(("r", "ih"))
     dtype = (
         (torch.float32 if single else torch.float64)
         if real
@@ -34,7 +40,12 @@ def test_forward_and_adjoint(name, norm, single):
     x = torch.randn((3, 4, 8), dtype=dtype, generator=gen, requires_grad=True)
     view = x.transpose(0, 2).conj()
     if name.endswith(("2", "n")):
-        cases = [{}, {"s": (11, 6), "dim": (0, 2)}, {"s": (2, 5), "dim": (1, 0)}]
+        cases = [
+            {},
+            {"s": (11, 6), "dim": (0, 2)},
+            {"s": (2, 5), "dim": (1, 0)},
+            {"s": (5, -1), "dim": (0, 2)},
+        ]
     else:
         cases = [{}, {"n": 4, "dim": 1}, {"n": 7, "dim": 0}]
     fn = getattr(torch.fft, name)
@@ -108,3 +119,12 @@ def test_overlapping_frame_adjoint(n, dtype):
     want = torch.autograd.grad(expected, x, w, retain_graph=True)[0]
     got = torch.autograd.grad(y, x, w)[0]
     torch.testing.assert_close(got, want, rtol=tol, atol=tol)
+
+
+def test_hermitian_adjoint():
+    z = torch.randn(2, 4, dtype=torch.complex128, requires_grad=True)
+    x = torch.randn(2, 7, dtype=torch.float64, requires_grad=True)
+    with WhatTheFFT(strict=True):
+        assert torch.autograd.gradcheck(lambda a: torch.fft.hfft(a, n=7), (z,))
+        assert torch.autograd.gradcheck(torch.fft.ihfft, (x,))
+        assert torch.autograd.gradgradcheck(torch.fft.ihfft, (x,))

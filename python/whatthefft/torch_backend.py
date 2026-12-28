@@ -19,7 +19,11 @@ import whatthefft as _fft
 
 __all__ = ["WhatTheFFT"]
 
-_NAMES = {getattr(torch.fft, name): name for name in _fft.__all__ if "fft" in name}
+_NAMES = {
+    getattr(torch.fft, name): name
+    for name in _fft._FOURIER_NAMES
+    if hasattr(torch.fft, name)
+}
 _TYPES = {torch.float32, torch.float64, torch.complex64, torch.complex128}
 _DUAL = {
     None: "forward",
@@ -29,10 +33,12 @@ _DUAL = {
 }
 
 
-def _compute(x, shape, inverse, real, norm):
+def _compute(x, shape, inverse, real, norm, hermitian):
     dtype = np.float32 if x.dtype in (torch.float32, torch.complex64) else np.float64
     factory = _fft._cached if prod(shape) <= 2**20 else _fft.Plan
-    plan = factory(shape, dtype=dtype, inverse=inverse, real=real, norm=norm)
+    plan = factory(
+        shape, dtype=dtype, inverse=inverse, real=real, hermitian=hermitian, norm=norm
+    )
     values = x.detach().resolve_conj().resolve_neg().numpy()
     return torch.from_numpy(plan(values))
 
@@ -46,19 +52,19 @@ def _weight(x, n, factor):
 
 class _Transform(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, x, shape, inverse, real, norm):
-        ctx.spec = (shape, inverse, real, norm)
-        return _compute(x, shape, inverse, real, norm)
+    def forward(ctx, x, shape, inverse, real, norm, hermitian):
+        ctx.spec = (shape, inverse, real, norm, hermitian)
+        return _compute(x, shape, inverse, real, norm, hermitian)
 
     @staticmethod
     def backward(ctx, grad):
-        shape, inverse, real, norm = ctx.spec
-        if real and not inverse:
+        shape, inverse, real, norm, hermitian = ctx.spec
+        if (real and not inverse) or (hermitian and inverse):
             grad = _weight(grad, shape[-1], 0.5)
-        grad = _Transform.apply(grad, shape, not inverse, real, _DUAL[norm])
-        if real and inverse:
+        grad = _Transform.apply(grad, shape, not inverse, real, _DUAL[norm], hermitian)
+        if (real and inverse) or (hermitian and not inverse):
             grad = _weight(grad, shape[-1], 2)
-        return grad, None, None, None, None
+        return grad, None, None, None, None, None
 
 
 def _nd(name, input, s=None, dim=None, norm=None, *, out=None):
@@ -77,7 +83,9 @@ def _nd(name, input, s=None, dim=None, norm=None, *, out=None):
         return NotImplemented
     inverse = name.startswith("i")
     real = "rfft" in name
-    if real and not inverse and x.is_complex():
+    hermitian = "hfft" in name
+    real_in = (real and not inverse) or (hermitian and inverse)
+    if real_in and x.is_complex():
         return NotImplemented
     sizes = None if s is None else _fft._tuple(s)
     if dim is None:
@@ -99,7 +107,7 @@ def _nd(name, input, s=None, dim=None, norm=None, *, out=None):
     if dims != trailing:
         x = x.movedim(dims, trailing)
     lengths = list(x.shape[-len(dims) :])
-    if real and inverse:
+    if (real and inverse) or (hermitian and not inverse):
         lengths[-1] = 2 * (lengths[-1] - 1)
     if sizes is not None:
         lengths = [n if n != -1 else old for n, old in zip(sizes, lengths)]
@@ -108,7 +116,7 @@ def _nd(name, input, s=None, dim=None, norm=None, *, out=None):
         _fft._validate(shape)
     except ValueError:
         return NotImplemented
-    if real and inverse:
+    if (real and inverse) or (hermitian and not inverse):
         lengths[-1] = lengths[-1] // 2 + 1
     # Use PyTorch operations for layout changes so autograd also handles
     # cropped, padded, strided, real and conjugate views correctly.
@@ -117,12 +125,12 @@ def _nd(name, input, s=None, dim=None, norm=None, *, out=None):
         for axis, n in enumerate(reversed(lengths), 1):
             pad.extend((0, n - x.size(-axis)))
         x = F.pad(x, pad)
-    if (not real or inverse) and not x.is_complex():
+    if not real_in and not x.is_complex():
         x = x.to(torch.complex64 if x.dtype == torch.float32 else torch.complex128)
     if torch.is_grad_enabled() and x.requires_grad:
-        y = _Transform.apply(x, shape, inverse, real, norm)
+        y = _Transform.apply(x, shape, inverse, real, norm, hermitian)
     else:
-        y = _compute(x, shape, inverse, real, norm)
+        y = _compute(x, shape, inverse, real, norm, hermitian)
     return y if dims == trailing else y.movedim(trailing, dims)
 
 
@@ -151,6 +159,7 @@ def _one(name, input, n=None, dim=-1, norm=None, *, out=None):
             norm,
             name.startswith("i"),
             "rfft" in name,
+            "hfft" in name,
         )
         if result is not NotImplemented:
             return torch.from_numpy(result)
@@ -161,8 +170,8 @@ def _one(name, input, n=None, dim=-1, norm=None, *, out=None):
 class WhatTheFFT(TorchFunctionMode):
     """Scope eager CPU FFT dispatch to a with block.
 
-    Set strict=True to reject unsupported arguments for the twelve wrapped
-    transforms. The calls counter records successful forward dispatches.
+    Set strict=True to reject unsupported arguments for the wrapped FFT
+    operations. The calls counter records successful dispatches.
     """
 
     def __init__(self, *, strict=False):

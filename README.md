@@ -28,7 +28,15 @@ with fft.Plan(1024, real=True) as forward:
     print(forward.backend)
 ```
 
-The functions `fft`, `ifft`, `rfft` and `irfft` accept a length and axis. Their `2` and `n` variants accept a shape and axes. Single-precision inputs stay single precision. For odd lengths, pass the original length to `irfft` or the original shape to `irfftn`.
+Choose a transform by the data you have. The 1D functions take `n` and `axis`. The 2D and N-dimensional functions take `s` and `axes`. Single-precision inputs stay single precision.
+
+| Signal and spectrum | 1D | 2D | N-dimensional |
+| --- | --- | --- | --- |
+| Complex signal, complex spectrum | `fft` / `ifft` | `fft2` / `ifft2` | `fftn` / `ifftn` |
+| Real signal, compact spectrum | `rfft` / `irfft` | `rfft2` / `irfft2` | `rfftn` / `irfftn` |
+| Compact Hermitian signal, real spectrum | `hfft` / `ihfft` | `hfft2` / `ihfft2` | `hfftn` / `ihfftn` |
+
+For odd lengths, pass the full length to `irfft` and `hfft`, or the full shape to their multidimensional variants. The [SciPy examples](integrations/scipy) also show how to set `nfft` on windowed transforms.
 
 ### Use it in SciPy
 

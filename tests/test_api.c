@@ -20,6 +20,8 @@ int main(void) {
   CHECK(!wtfft_create(16, WTFFT_C2C, WTFFT_F64, 1, NAN) && errno == EINVAL);
   CHECK(!wtfft_create(16, WTFFT_R2C, WTFFT_F32, 1, 1) && errno == EINVAL);
   CHECK(!wtfft_create(16, WTFFT_C2R, WTFFT_F32, -1, 1) && errno == EINVAL);
+  CHECK(!wtfft_create(16, WTFFT_H2R, WTFFT_F32, 1, 1) && errno == EINVAL);
+  CHECK(!wtfft_create(16, WTFFT_R2H, WTFFT_F32, -1, 1) && errno == EINVAL);
   CHECK(!wtfft_create_nd(1, NULL, WTFFT_C2C, WTFFT_F32, 1, 1) && errno == EINVAL);
   CHECK(!wtfft_create_nd(2, bad_shape, WTFFT_C2C, WTFFT_F32, 1, 1) &&
         errno == EINVAL);

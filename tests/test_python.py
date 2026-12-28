@@ -18,15 +18,15 @@ def check(y, reference):
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.int32, np.float16])
 @pytest.mark.parametrize("norm", [None, "backward", "forward", "ortho"])
-@pytest.mark.parametrize("name", [name for name in wt.__all__ if "fft" in name])
+@pytest.mark.parametrize("name", wt._FOURIER_NAMES)
 def test_scipy_strict(name, norm, dtype):
     rng = np.random.default_rng(13)
     x = (8 * rng.normal(size=(7, 9, 32))).astype(dtype)[:, ::-1]
-    if not name.startswith("r") and dtype in (np.float32, np.float64):
+    if not name.startswith(("r", "ih")) and dtype in (np.float32, np.float64):
         x = x + 1j * x[::-1]
     func = getattr(sp, name)
     cases = (
-        [(), ((11, 14), (2, 0)), ((5, 17), (-1, 1))]
+        [(), ((11, 14), (2, 0)), ((5, 17), (-1, 1)), ((5, -1), (0, 2))]
         if name.endswith(("2", "n"))
         else [(), (19, 0), (8, -1)]
     )
@@ -126,3 +126,20 @@ def test_strided_frames(dtype):
     ):
         check(plan(view), sp.rfft(view))
     check(wt.fft(x.reshape(-1, 32)[::-1, ::-2]), sp.fft(x.reshape(-1, 32)[::-1, ::-2]))
+
+
+@pytest.mark.parametrize("shape", [(1,), (9,), (16,), (4, 3, 5), (2, 3, 4, 6)])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_hermitian_plans(shape, dtype):
+    rng = np.random.default_rng(87)
+    x = rng.normal(size=(9, *shape)).astype(dtype)
+    axes = tuple(range(1, x.ndim))
+    with wt.Plan(shape, hermitian=True, inverse=True, dtype=dtype) as inv:
+        y = inv(x)
+        check(y, sp.ihfftn(x, s=shape, axes=axes))
+        assert y.shape[-1] == shape[-1] // 2 + 1
+    with wt.Plan(shape, hermitian=True, dtype=dtype) as forward:
+        check(forward(y), x)
+        check(wt.hfftn(y, s=shape, axes=axes, norm="none"), x)
+        with pytest.raises(ValueError):
+            wt.Plan(shape, hermitian=True, real=True)

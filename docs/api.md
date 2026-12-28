@@ -22,6 +22,7 @@ In C and C++, specify the scale directly. The default C++ complex transform has 
 - Native plans accept 1 to 32 positive dimensions. Each axis has at most 2²⁴ points and the full transform has at most 2³¹−1 points, subject to available memory and platform address limits. The batch count is separate.
 - Data is row-major. A complex value occupies two adjacent scalars, real component first. Use `WTFFT_F32` for float or `WTFFT_F64` for double, in all transform kinds.
 - Native complex transforms use `WTFFT_C2C`. Real transforms use `WTFFT_R2C` for forward or `WTFFT_C2R` for inverse. Specify the **full real shape** in either direction. The spectrum replaces the last length *N* with ⌊N/2⌋+1 complex bins. C2R expects the Hermitian spectrum of a real signal.
+- For data with Hermitian symmetry in the signal domain, use `WTFFT_H2R` (forward, −1) to take compact complex input to a full real spectrum and `WTFFT_R2H` (backward, +1) to reverse it. Supply the full shape. The same padding and batch rules apply to all four transforms with one real buffer.
 - `wtfft_input_bytes` and `wtfft_output_bytes` give the packed sizes of one transform. Separate input and output must be disjoint and scalar-aligned. The ordinary batch API uses consecutive transforms and preserves separate input arrays.
 - For streams of independent arrays, call `wtfft_many` once with the full batch. `wtfft_batch_width(plan)`, C++ `plan.batch_width()` and Python `plan.batch_width` report the preferred number of independent rows per SIMD group. Every batch size is supported. A final partial group runs through the ordinary transform. A width of one does not rule out SIMD within a row.
 - Native in-place execution uses exactly the same pointer for both arrays. **Pad each real row** to 2(⌊N/2⌋+1) scalars. For instance, four 1024-point in-place real transforms occupy 4 × 1026 scalars. The padding is unspecified after inverse execution.
@@ -55,6 +56,19 @@ int main() {
 ## Python
 
 `Plan((h, w), real=True, dtype="float32")` accepts trailing dimensions `(h, w)` and produces `(h, w//2+1)`. Use `inverse=True` with the same full shape for the reverse direction. Preceding dimensions are batches. A plan casts inputs to the requested precision. For a two-dimensional array of one-dimensional frames, a contiguous last axis and a nonnegative row stride can use the native batch interface directly, including `numpy.lib.stride_tricks.sliding_window_view`. Other views may require a copy. Supply a separate contiguous output of the correct shape and dtype for reuse.
+
+Use `Plan((h, w), hermitian=True)` to transform an input of shape `(h, w//2+1)` to a real `(h, w)` spectrum. Set `inverse=True` for the other direction. Use one of `real=True` and `hermitian=True` at a time. For example, 129 compact bins could represent either 256 or 257 samples. Both `irfft` and `hfft` infer 256, so pass `n=257` for the odd case.
+
+```python
+import numpy as np
+import whatthefft as fft
+
+spectrum = np.random.default_rng(4).normal(size=(3, 12, 257))
+compact = fft.ihfftn(spectrum, axes=(1, 2))
+assert compact.shape == (3, 12, 129)
+restored = fft.hfftn(compact, s=(12, 257), axes=(1, 2))
+np.testing.assert_allclose(restored, spectrum, atol=1e-12)
+```
 
 The named functions can move axes, crop and zero-pad. Use distinct axes. Integer input becomes double precision, float16 becomes float32, and float32/complex64 retain single precision. Complex input to a real forward transform raises TypeError. Calls release the GIL during native execution. The Python wrapper serializes access to one plan. Independent plans can execute concurrently.
 

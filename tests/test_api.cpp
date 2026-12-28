@@ -61,6 +61,28 @@ template <class T> void test() {
       }
     }
   }
+  // The Hermitian pair reverses the signs of the usual real transforms.
+  // Include both full SIMD groups and a tail in a strided in-place batch.
+  for (int n : {1, 3, 16, 45, 70, 143, 315, 480, 978}) {
+    FFT ih(n, WTFFT_BACKWARD, 1.0 / n, WTFFT_R2H);
+    FFT h(n, WTFFT_FORWARD, 1, WTFFT_H2R);
+    const int bins = n / 2 + 1, pitch = bins + 3, count = 17;
+    std::vector<T> x(count * n);
+    for (auto &v : x)
+      v = rand(generator);
+    const C sentinel(-13, 23);
+    std::vector<C> z(count * pitch, sentinel);
+    ih.many_strided(x.data(), z.data(), count, n * sizeof(T), pitch * sizeof(C));
+    h.many_strided(z.data(), z.data(), count, pitch * sizeof(C), pitch * sizeof(C));
+    for (int j = 0; j < count; j++) {
+      const T *row = reinterpret_cast<const T *>(z.data() + j * pitch);
+      if (!std::equal(row, row + n, x.data() + j * n, close))
+        throw std::runtime_error("Hermitian round trip");
+      for (int k = bins; k < pitch; k++)
+        if (z[j * pitch + k] != sentinel)
+          throw std::runtime_error("Hermitian output padding");
+    }
+  }
   for (int n : {1, 3, 4, 17, 32, 64, 100, 1023}) {
     FFT f({3, 4, n}, WTFFT_FORWARD, 1, WTFFT_R2C);
     FFT b({3, 4, n}, WTFFT_BACKWARD, 1.0 / (12 * n), WTFFT_C2R);

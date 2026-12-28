@@ -8,9 +8,7 @@ import numpy as np
 
 from . import _core
 
-__all__ = [
-    "Plan",
-    "clear_cache",
+_FOURIER_NAMES = (
     "fft",
     "ifft",
     "rfft",
@@ -23,7 +21,14 @@ __all__ = [
     "ifftn",
     "rfftn",
     "irfftn",
-]
+    "hfft",
+    "ihfft",
+    "hfft2",
+    "ihfft2",
+    "hfftn",
+    "ihfftn",
+)
+__all__ = ["Plan", "clear_cache", *_FOURIER_NAMES]
 __version__ = "0.1.0"
 
 
@@ -96,7 +101,8 @@ class Plan:
     """Reusable transform of one or more trailing axes.
 
     Pass the full spatial shape in both directions. Set real=True for
-    real-to-complex or complex-to-real transforms. dtype selects precision
+    real-to-complex or complex-to-real transforms. Set hermitian=True for
+    a compact Hermitian signal and a real spectrum. dtype selects precision
     (float32/complex64 or float64/complex128). The default is double.
 
     With norm='backward' only the inverse divides by the transform size.
@@ -117,24 +123,39 @@ class Plan:
     )
 
     def __init__(
-        self, n, *, inverse=False, real=False, dtype=np.float64, norm="backward"
+        self,
+        n,
+        *,
+        inverse=False,
+        real=False,
+        hermitian=False,
+        dtype=np.float64,
+        norm="backward",
     ):
         shape = _tuple(n)
         _validate(shape)
-        if not all(isinstance(flag, (bool, np.bool_)) for flag in (inverse, real)):
-            raise TypeError("inverse and real must be booleans")
+        if not all(
+            isinstance(flag, (bool, np.bool_)) for flag in (inverse, real, hermitian)
+        ):
+            raise TypeError("inverse, real and hermitian must be booleans")
+        if real and hermitian:
+            raise ValueError("choose either real or hermitian")
         single = _precision(dtype) is np.float32
         scalar = np.dtype(np.float32 if single else np.float64)
         complex_ = np.dtype(np.complex64 if single else np.complex128)
         compact = shape[:-1] + (shape[-1] // 2 + 1,)
-        self._input_shape = compact if real and inverse else shape
-        self._output_shape = compact if real and not inverse else shape
-        self._input_dtype = scalar if real and not inverse else complex_
-        self._output_dtype = scalar if real and inverse else complex_
+        real_in = (real and not inverse) or (hermitian and inverse)
+        real_out = (real and inverse) or (hermitian and not inverse)
+        self._input_shape = compact if real_out else shape
+        self._output_shape = compact if real_in else shape
+        self._input_dtype = scalar if real_in else complex_
+        self._output_dtype = scalar if real_out else complex_
         self._shape = shape
         self._inverse = bool(inverse)
         self._norm = norm
         kind = (2 if inverse else 1) if real else 0
+        if hermitian:
+            kind = 4 if inverse else 3
         self._handle = _core.create(
             shape,
             kind,
@@ -196,7 +217,7 @@ class Plan:
         if handle is None:
             raise RuntimeError("plan is closed")
         if self._input_dtype.kind == "f" and np.iscomplexobj(x):
-            raise TypeError("a real forward transform requires real input")
+            raise TypeError("this transform requires real input")
         rank = len(self._shape)
         src = np.asarray(x, dtype=self._input_dtype)
         if (rank != 1 or src.ndim > 2) and not src.flags.c_contiguous:
@@ -236,11 +257,13 @@ def clear_cache():
     _cached.cache_clear()
 
 
-def _transform(x, s, axes, norm, out, inverse, real):
+def _transform(x, s, axes, norm, out, inverse, real, hermitian=False):
     a = np.asarray(x)
     dtype = _precision(a.dtype)
-    if real and not inverse and a.dtype.kind == "c":
-        raise TypeError("a real forward transform requires real input")
+    real_in = (real and not inverse) or (hermitian and inverse)
+    real_out = (real and inverse) or (hermitian and not inverse)
+    if real_in and a.dtype.kind == "c":
+        raise TypeError("this transform requires real input")
     sizes = None if s is None else _tuple(s)
     if axes is None:
         rank = a.ndim if sizes is None else len(sizes)
@@ -258,8 +281,8 @@ def _transform(x, s, axes, norm, out, inverse, real):
     if sizes is not None and len(sizes) != rank:
         raise ValueError("shape and axes must have equal length")
     if not rank:
-        if real:
-            raise ValueError("real transforms require at least one axis")
+        if real or hermitian:
+            raise ValueError("real and Hermitian transforms require at least one axis")
         if out is not None:
             _check_out(out, a.shape, a.dtype, a)
             np.copyto(out, a)
@@ -268,14 +291,18 @@ def _transform(x, s, axes, norm, out, inverse, real):
     trailing = tuple(range(a.ndim - rank, a.ndim))
     src = a if axes == trailing else np.moveaxis(a, axes, trailing)
     shape = list(src.shape[-rank:])
-    if real and inverse:
+    # SciPy expands compact input only when the full shape is omitted.
+    # An explicit -1 keeps the input axis length, even for C2R and H2R.
+    if real_out and sizes is None:
         shape[-1] = 2 * (shape[-1] - 1)
     if sizes is not None:
         shape = [size if size != -1 else orig for size, orig in zip(sizes, shape)]
     shape = tuple(shape)
     _validate(shape)
     factory = _cached if prod(shape) <= 2**20 else Plan
-    plan = factory(shape, inverse=inverse, real=real, dtype=dtype, norm=norm)
+    plan = factory(
+        shape, inverse=inverse, real=real, hermitian=hermitian, dtype=dtype, norm=norm
+    )
     # Crop before padding to avoid unnecessary intermediate dimensions.
     if src.shape[-rank:] != plan.input_shape:
         src = src[(...,) + tuple(slice(n) for n in plan.input_shape)]
@@ -307,23 +334,25 @@ _NATIVE_PRECISIONS = {
 }
 
 
-def _last(x, n, norm, inverse, real):
+def _last(x, n, norm, inverse, real, hermitian=False):
     # Natural shapes need no crop, transpose or promotion. The native binding
     # still checks the shape, dtype, alignment and separate writable output.
     if x.ndim and x.flags.c_contiguous and x.flags.aligned:
         size = x.shape[-1]
+        real_out = (real and inverse) or (hermitian and not inverse)
         if n is None:
-            n = 2 * (size - 1) if real and inverse else size
+            n = 2 * (size - 1) if real_out else size
         if (
             0 < n <= 2**20
-            and (n // 2 + 1 if real and inverse else n) == size
-            and x.dtype.kind == ("f" if real and not inverse else "c")
+            and (n // 2 + 1 if real_out else n) == size
+            and x.dtype.kind == ("f" if (real or hermitian) and not real_out else "c")
             and x.dtype in _NATIVE_PRECISIONS
         ):
             plan = _cached(
                 (n,),
                 inverse=inverse,
                 real=real,
+                hermitian=hermitian,
                 dtype=_NATIVE_PRECISIONS[x.dtype],
                 norm=norm,
             )
@@ -333,16 +362,18 @@ def _last(x, n, norm, inverse, real):
     return NotImplemented
 
 
-def _one(x, n, axis, norm, out, inverse, real):
+def _one(x, n, axis, norm, out, inverse, real, hermitian=False):
     size = None if n is None else (index(n),)
     if size and size[0] < 1:
         raise ValueError("n must be positive")
     axis = index(axis)
     if type(x) is np.ndarray and out is None and axis in (-1, x.ndim - 1):
-        result = _last(x, None if size is None else size[0], norm, inverse, real)
+        result = _last(
+            x, None if size is None else size[0], norm, inverse, real, hermitian
+        )
         if result is not NotImplemented:
             return result
-    return _transform(x, size, (axis,), norm, out, inverse, real)
+    return _transform(x, size, (axis,), norm, out, inverse, real, hermitian)
 
 
 def fft(x, n=None, axis=-1, norm=None, *, out=None):
@@ -403,3 +434,33 @@ def rfft2(x, s=None, axes=(-2, -1), norm=None, *, out=None):
 def irfft2(x, s=None, axes=(-2, -1), norm=None, *, out=None):
     """Compute a two-dimensional real inverse FFT."""
     return irfftn(x, s, axes, norm, out=out)
+
+
+def hfft(x, n=None, axis=-1, norm=None, *, out=None):
+    """Transform a compact Hermitian signal into a real spectrum."""
+    return _one(x, n, axis, norm, out, False, False, True)
+
+
+def ihfft(x, n=None, axis=-1, norm=None, *, out=None):
+    """Transform a real spectrum into a compact Hermitian signal."""
+    return _one(x, n, axis, norm, out, True, False, True)
+
+
+def hfftn(x, s=None, axes=None, norm=None, *, out=None):
+    """Transform Hermitian data with a compact last axis into a real spectrum."""
+    return _transform(x, s, axes, norm, out, False, False, True)
+
+
+def ihfftn(x, s=None, axes=None, norm=None, *, out=None):
+    """Recover Hermitian data from an N-dimensional real spectrum."""
+    return _transform(x, s, axes, norm, out, True, False, True)
+
+
+def hfft2(x, s=None, axes=(-2, -1), norm=None, *, out=None):
+    """Compute a two-dimensional Hermitian forward FFT."""
+    return hfftn(x, s, axes, norm, out=out)
+
+
+def ihfft2(x, s=None, axes=(-2, -1), norm=None, *, out=None):
+    """Compute a two-dimensional Hermitian inverse FFT."""
+    return ihfftn(x, s, axes, norm, out=out)

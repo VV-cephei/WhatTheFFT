@@ -21,7 +21,7 @@ extern "C" {
 #endif
 
 typedef struct wtfft_plan wtfft_plan;
-typedef enum { WTFFT_C2C, WTFFT_R2C, WTFFT_C2R } wtfft_kind;
+typedef enum { WTFFT_C2C, WTFFT_R2C, WTFFT_C2R, WTFFT_H2R, WTFFT_R2H } wtfft_kind;
 typedef enum { WTFFT_F32 = 4, WTFFT_F64 = 8 } wtfft_precision;
 enum {
   WTFFT_FORWARD = -1,
@@ -34,7 +34,10 @@ enum {
  * Scale is applied once per whole transform. Use sign = -1, scale = 1 for
  * a forward FFT, +1 and 1/product(shape) for its normalized inverse.
  * For real transforms supply the full REAL shape in both directions.
- * R2C requires sign -1 and C2R requires +1. Plans copy shape and own scratch.
+ * R2C and H2R require sign -1. C2R and R2H require +1. H2R accepts
+ * compact Hermitian input and returns a real spectrum. R2H takes a real
+ * spectrum and returns compact Hermitian output. The compact dimension
+ * is always the last axis. Plans copy shape and own scratch.
  * Creation returns NULL and sets errno to EINVAL or ENOMEM on failure. */
 WTFFT_API wtfft_plan *wtfft_create(int n, wtfft_kind kind, wtfft_precision precision,
                                    int sign, double scale) WTFFT_NOEXCEPT;

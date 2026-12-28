@@ -38,8 +38,8 @@ def check(lib, shape, dtype, kind, sign, rng, batch=2, unscaled=False):
     compact = full[:-1] + (full[-1] // 2 + 1,)
     complex_dtype = np.complex64 if dtype == np.float32 else np.complex128
     scale = 1.0 if unscaled else (0.25 if sign < 0 else 1 / np.prod(shape))
-    src = rng.standard_normal(compact if kind == 2 else full)
-    if kind != 1:
+    src = rng.standard_normal(compact if kind in (2, 3) else full)
+    if kind not in (1, 4):
         src = (src + 1j * rng.standard_normal(src.shape)).astype(complex_dtype)
     else:
         src = src.astype(dtype)
@@ -48,11 +48,18 @@ def check(lib, shape, dtype, kind, sign, rng, batch=2, unscaled=False):
         ref = np.fft.rfftn(src, axes=axes) * scale
     elif kind == 2:
         ref = np.fft.irfftn(src, s=reference_shape, axes=axes)
+    elif kind == 3:
+        ref = (
+            np.fft.irfftn(src.conj(), s=reference_shape, axes=axes, norm="forward")
+            * scale
+        )
+    elif kind == 4:
+        ref = np.fft.rfftn(src, axes=axes).conj() * scale
     elif sign < 0:
         ref = np.fft.fftn(src, axes=axes) * scale
     else:
         ref = np.fft.ifftn(src, axes=axes, norm="forward" if unscaled else "backward")
-    out_type = dtype if kind == 2 else complex_dtype
+    out_type = dtype if kind in (2, 3) else complex_dtype
     dest = np.empty(ref.shape, dtype=out_type)
     dims = (ct.c_int * len(shape))(*shape)
     plan = lib.wtfft_create_nd(
@@ -179,7 +186,9 @@ def main():
         )
     count = 0
     for case in product(
-        shapes, (np.float32, np.float64), ((0, -1), (0, 1), (1, -1), (2, 1))
+        shapes,
+        (np.float32, np.float64),
+        ((0, -1), (0, 1), (1, -1), (2, 1), (3, -1), (4, 1)),
     ):
         shape, dtype, op = case
         try:

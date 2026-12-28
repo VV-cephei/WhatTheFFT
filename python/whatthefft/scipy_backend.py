@@ -12,7 +12,7 @@ import scipy.fft as _scipy
 import whatthefft as _fft
 
 __ua_domain__ = "numpy.scipy.fft"
-_functions = {name: getattr(_fft, name) for name in _fft.__all__ if "fft" in name}
+_functions = {name: getattr(_fft, name) for name in _fft._FOURIER_NAMES}
 
 
 def _call(

@@ -40,7 +40,7 @@ PyObject *create(PyObject *, PyObject *args) {
                         &itemsize, &sign, &scale))
     return nullptr;
   auto rank = PyTuple_GET_SIZE(shape);
-  if (rank < 1 || rank > WTFFT_MAX_RANK || kind < 0 || kind > 2 ||
+  if (rank < 1 || rank > WTFFT_MAX_RANK || kind < WTFFT_C2C || kind > WTFFT_R2H ||
       (itemsize != 4 && itemsize != 8)) {
     PyErr_SetString(PyExc_ValueError, "invalid FFT rank, precision or kind");
     return nullptr;
@@ -50,8 +50,8 @@ PyObject *create(PyObject *, PyObject *args) {
     return PyErr_NoMemory();
   h->rank = int(rank);
   h->itemsize = itemsize;
-  h->real_in = kind == WTFFT_R2C;
-  h->real_out = kind == WTFFT_C2R;
+  h->real_in = kind == WTFFT_R2C || kind == WTFFT_R2H;
+  h->real_out = kind == WTFFT_C2R || kind == WTFFT_H2R;
   for (int i = 0; i < rank; i++) {
     long n = PyLong_AsLong(PyTuple_GET_ITEM(shape, i));
     if (PyErr_Occurred())

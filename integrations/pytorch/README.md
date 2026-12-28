@@ -15,9 +15,9 @@ assert mode.calls == 2
 torch.testing.assert_close(y, x * 0.5)
 ```
 
-The context handles the twelve complex and real FFT functions in 1D, 2D and ND. It supports ordinary strided CPU tensors, float32, float64, complex64, complex128 and reverse-mode gradients. No tensor data leaves the CPU. A contiguous input can share storage with its NumPy view. Padding, strided input or type conversions can allocate.
+The context handles the 18 complex, real and Hermitian FFT functions in 1D, 2D and ND. It supports ordinary strided CPU tensors, float32, float64, complex64, complex128 and reverse-mode gradients. No tensor data leaves the CPU. A contiguous input can share storage with its NumPy view. Padding, strided input or type conversions can allocate.
 
-By default, unsupported arguments such as `out=`, half precision and GPU devices fall back to the original operation. Strict mode raises on unsupported calls to the twelve intercepted functions. Other operations, including `torch.stft` internals, are outside this adapter. Use eager mode. Graph capture, forward-mode differentiation, custom tensor subclasses, torch.func transforms and distributed tensors are outside the tested scope.
+By default, unsupported arguments such as `out=`, half precision and GPU devices fall back to the original operation. Strict mode raises on unsupported calls to the intercepted functions. Other operations, including `torch.stft` internals, are outside this adapter. Use eager mode. Graph capture, forward-mode differentiation, custom tensor subclasses, torch.func transforms and distributed tensors are outside the tested scope.
 
 The backward pass uses the opposite exponent and dual normalization. In a compact real spectrum, interior bins have mirrored partners. The forward adjoint halves their weights before the inverse, and the inverse adjoint doubles them after the forward. DC and the even Nyquist bin are unchanged.
 

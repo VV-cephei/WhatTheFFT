@@ -2,6 +2,7 @@
 #include "mixed.hpp"
 #include "real.hpp"
 #include "whatthefft.h"
+#include <algorithm>
 #include <cerrno>
 #include <climits>
 #include <cstring>
@@ -127,7 +128,7 @@ template <class T> struct Axis {
   }
 };
 
-template <class T> struct Transform final : wtfft_plan {
+template <class T> struct Transform : wtfft_plan {
   wtfft_kind kind;
   size_t rows = 1, bins, in_step, out_step;
   KernelPtr<T> last;
@@ -148,12 +149,15 @@ template <class T> struct Transform final : wtfft_plan {
     bins = kind == WTFFT_C2C ? n : n / 2 + 1;
     in_step = kind == WTFFT_R2C ? n : 2 * bins;
     out_step = kind == WTFFT_C2R ? n : 2 * bins;
-    last =
-        kind == WTFFT_C2C ? complex_plan(n, sign, scale) : real_plan(n, sign, scale);
+    // The real row kernels have fixed directions. A Hermitian plan can
+    // choose a different sign for the outer complex axes.
+    int row_sign = kind == WTFFT_C2R ? 1 : kind == WTFFT_R2C ? -1 : sign;
+    last = kind == WTFFT_C2C ? complex_plan(n, sign, scale)
+                             : real_plan(n, row_sign, scale);
 #ifdef WTFFT_HAVE_AVX2
     if (has_avx2())
       grouped = kind == WTFFT_C2C ? complex_group_plan(n, sign, scale)
-                                  : group_plan(n, sign, scale);
+                                  : group_plan(n, row_sign, scale);
 #endif
     size_t capacity = 0;
     for (int d = rank - 2; d >= 0; --d) {
@@ -215,6 +219,44 @@ template <class T> struct Transform final : wtfft_plan {
     }
   }
 };
+
+// H2R takes the negative sign on every outer axis. Reversing only the
+// last real axis changes the row kernel's sign without copying its input.
+// R2H on a real signal is the conjugate of its ordinary forward spectrum.
+template <class T> struct Hermitian final : Transform<T> {
+  Hermitian(int rank, const int *shape, wtfft_kind kind, T scale)
+      : Transform<T>(rank, shape, kind == WTFFT_H2R ? WTFFT_C2R : WTFFT_R2C,
+                     WTFFT_FORWARD, scale) {}
+  void finish(T *out, size_t step, size_t count) const {
+    for (size_t i = 0; i < count; i++) {
+      T *row = out + i * step;
+      if (this->kind == WTFFT_C2R)
+        std::reverse(row + 1, row + this->out_step);
+      else
+        for (size_t j = 1; j < this->out_step; j += 2)
+          row[j] = -row[j];
+    }
+  }
+  void run(const void *in, void *out) override {
+    Transform<T>::run(in, out);
+    const auto step =
+        in == out ? std::max(this->in_step, this->out_step) : this->out_step;
+    finish(static_cast<T *>(out), step, this->rows);
+  }
+  size_t group(const void *in, void *out, size_t dx, size_t dy,
+               size_t count) override {
+    auto done = Transform<T>::group(in, out, dx, dy, count);
+    finish(static_cast<T *>(out), dy / sizeof(T), done);
+    return done;
+  }
+};
+template <class T>
+wtfft_plan *make_plan(int rank, const int *shape, wtfft_kind kind, int sign,
+                      T scale) {
+  if (kind == WTFFT_H2R || kind == WTFFT_R2H)
+    return new Hermitian<T>(rank, shape, kind, scale);
+  return new Transform<T>(rank, shape, kind, sign, scale);
+}
 } // namespace wtfft
 
 extern "C" {
@@ -224,8 +266,9 @@ wtfft_plan *wtfft_create_nd(int rank, const int *shape, wtfft_kind kind,
   if (!shape || rank < 1 || rank > WTFFT_MAX_RANK ||
       (precision != WTFFT_F64 && precision != WTFFT_F32) ||
       (sign != 1 && sign != -1) ||
-      !(kind == WTFFT_C2C || (kind == WTFFT_R2C && sign == -1) ||
-        (kind == WTFFT_C2R && sign == 1)) ||
+      !(kind == WTFFT_C2C ||
+        ((kind == WTFFT_R2C || kind == WTFFT_H2R) && sign == -1) ||
+        ((kind == WTFFT_C2R || kind == WTFFT_R2H) && sign == 1)) ||
       !std::isfinite(scale) ||
       (precision == WTFFT_F32 &&
        std::abs(scale) > std::numeric_limits<float>::max())) {
@@ -245,8 +288,8 @@ wtfft_plan *wtfft_create_nd(int rank, const int *shape, wtfft_kind kind,
   }
   try {
     if (precision == WTFFT_F32)
-      return new wtfft::Transform<float>(rank, shape, kind, sign, float(scale));
-    return new wtfft::Transform<double>(rank, shape, kind, sign, scale);
+      return wtfft::make_plan<float>(rank, shape, kind, sign, float(scale));
+    return wtfft::make_plan<double>(rank, shape, kind, sign, scale);
   } catch (...) {
     errno = ENOMEM;
     return nullptr;
