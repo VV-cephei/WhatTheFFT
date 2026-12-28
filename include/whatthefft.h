@@ -23,6 +23,16 @@ extern "C" {
 typedef struct wtfft_plan wtfft_plan;
 typedef enum { WTFFT_C2C, WTFFT_R2C, WTFFT_C2R, WTFFT_H2R, WTFFT_R2H } wtfft_kind;
 typedef enum { WTFFT_F32 = 4, WTFFT_F64 = 8 } wtfft_precision;
+typedef enum {
+  WTFFT_DCT_I = 1,
+  WTFFT_DCT_II,
+  WTFFT_DCT_III,
+  WTFFT_DCT_IV,
+  WTFFT_DST_I,
+  WTFFT_DST_II,
+  WTFFT_DST_III,
+  WTFFT_DST_IV
+} wtfft_basis;
 enum {
   WTFFT_FORWARD = -1,
   WTFFT_BACKWARD = 1,
@@ -44,6 +54,17 @@ WTFFT_API wtfft_plan *wtfft_create(int n, wtfft_kind kind, wtfft_precision preci
 WTFFT_API wtfft_plan *wtfft_create_nd(int rank, const int *shape, wtfft_kind kind,
                                       wtfft_precision precision, int sign,
                                       double scale) WTFFT_NOEXCEPT;
+/* One real row of n scalars on each side, including in-place execution.
+ * Use sign -1 for the named basis or +1 for its unscaled inverse partner.
+ * To invert a scale-one forward plan, set inverse scale to 1/(2*n),
+ * except 1/(2*n-2) for DCT-I or 1/(2*n+2) for DST-I. DCT-I needs n >= 2.
+ * Set orthogonalize to 1 to apply endpoint weights in both directions,
+ * or 0 for the ordinary unweighted conventions. This is separate from scale.
+ * Type I and odd type IV require the extended FFT length to fit MAX_LENGTH. */
+WTFFT_API wtfft_plan *wtfft_create_r2r(int n, wtfft_basis basis,
+                                       wtfft_precision precision, int sign,
+                                       double scale,
+                                       int orthogonalize) WTFFT_NOEXCEPT;
 WTFFT_API void wtfft_destroy(wtfft_plan *plan) WTFFT_NOEXCEPT;
 
 /* Contiguous row-major arrays of float or double. Each complex sample is
@@ -59,10 +80,10 @@ WTFFT_API const char *wtfft_backend(const wtfft_plan *plan) WTFFT_NOEXCEPT;
 
 /* One plan per concurrent execution. No allocations during execution.
  * Separate arrays preserve input. Exact in-place calls (input == output)
- * are supported. In-place real rows MUST have 2*(n/2 + 1) scalar slots.
- * Batch strides are the sizes above, or their maximum for in-place use.
- * Return 0 on success or EINVAL for invalid arguments or partial overlap.
- * The caller is responsible for buffer capacity and scalar alignment. */
+ * are supported. In-place rows with a compact complex side MUST have 2*(n/2 + 1)
+ * scalar slots. Batch strides are the sizes above, or their maximum for in-place
+ * use. Return 0 on success or EINVAL for invalid arguments or partial overlap. The
+ * caller is responsible for buffer capacity and scalar alignment. */
 WTFFT_API int wtfft_execute(wtfft_plan *plan, const void *input,
                             void *output) WTFFT_NOEXCEPT;
 WTFFT_API int wtfft_many(wtfft_plan *plan, const void *input, void *output,

@@ -12,6 +12,39 @@ template <class T> void test() {
   auto close = [](auto a, auto b) {
     return std::abs(a - b) < 100 * std::numeric_limits<T>::epsilon();
   };
+  for (auto basis : {WTFFT_DCT_I, WTFFT_DCT_II, WTFFT_DCT_III, WTFFT_DCT_IV,
+                     WTFFT_DST_I, WTFFT_DST_II, WTFFT_DST_III, WTFFT_DST_IV})
+    for (bool ortho : {false, true})
+      for (int n : {1, 2, 3, 8, 27, 32, 73, 128, 255, 631, 1920}) {
+        if (basis == WTFFT_DCT_I && n == 1)
+          continue;
+        int length = 2 * n + (basis == WTFFT_DCT_I   ? -2
+                              : basis == WTFFT_DST_I ? 2
+                                                     : 0);
+        FFT f(n, basis, WTFFT_FORWARD, 1, ortho);
+        FFT b(n, basis, WTFFT_BACKWARD, 1.0 / length, ortho);
+        constexpr int rows = 4;
+        int pitch = n + 3;
+        std::vector<T> x(rows * pitch), y(rows * pitch, T(71));
+        for (auto &v : x)
+          v = rand(generator);
+        auto copy = x;
+        f.many_strided(x.data(), y.data(), rows, pitch * sizeof(T),
+                       pitch * sizeof(T));
+        if (x != copy)
+          throw std::runtime_error("real-to-real modified input");
+        b.many_strided(y.data(), y.data(), rows, pitch * sizeof(T),
+                       pitch * sizeof(T));
+        for (int j = 0; j < rows; j++) {
+          for (int k = 0; k < pitch; k++)
+            if (!close(y[j * pitch + k], k < n ? x[j * pitch + k] : T(71)))
+              throw std::runtime_error("strided cosine or sine transform");
+        }
+        f.many(x.data(), x.data(), rows);
+        b.many(x.data(), x.data(), rows);
+        if (!std::equal(x.begin(), x.end(), copy.begin(), close))
+          throw std::runtime_error("cosine or sine in-place round trip");
+      }
   for (int n : {1,    2,     3,     4,     5,      7,      8,      9,      11,
                 13,   16,    17,    23,    32,     48,     64,     75,     128,
                 243,  256,   512,   625,   997,    1024,   1536,   2048,   4096,

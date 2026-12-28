@@ -1,5 +1,6 @@
 #include "convolution.hpp"
 #include "mixed.hpp"
+#include "r2r.hpp"
 #include "real.hpp"
 #include "whatthefft.h"
 #include <algorithm>
@@ -250,6 +251,20 @@ template <class T> struct Hermitian final : Transform<T> {
     return done;
   }
 };
+template <class T> struct RealToReal final : wtfft_plan {
+  Trig<T> kernel;
+  RealToReal(int n, wtfft_basis basis, int sign, T scale, bool ortho)
+      : kernel(n, basis, sign, scale, ortho) {
+    input = output = size_t(n) * sizeof(T);
+    alignment_mask = alignof(T) - 1;
+    max_count = PTRDIFF_MAX / input;
+  }
+  void run(const void *in, void *out) override {
+    kernel.run(static_cast<const T *>(in), static_cast<T *>(out));
+  }
+  size_t group(const void *, void *, size_t, size_t, size_t) override { return 0; }
+  const char *backend() const noexcept override { return kernel.name(); }
+};
 template <class T>
 wtfft_plan *make_plan(int rank, const int *shape, wtfft_kind kind, int sign,
                       T scale) {
@@ -260,6 +275,31 @@ wtfft_plan *make_plan(int rank, const int *shape, wtfft_kind kind, int sign,
 } // namespace wtfft
 
 extern "C" {
+wtfft_plan *wtfft_create_r2r(int n, wtfft_basis basis, wtfft_precision precision,
+                             int sign, double scale, int orthogonalize) noexcept {
+  if (n < 1 || n > WTFFT_MAX_LENGTH || basis < WTFFT_DCT_I || basis > WTFFT_DST_IV ||
+      (n == 1 && basis == WTFFT_DCT_I) ||
+      (precision != WTFFT_F32 && precision != WTFFT_F64) ||
+      (sign != WTFFT_FORWARD && sign != WTFFT_BACKWARD) ||
+      (orthogonalize != 0 && orthogonalize != 1) || !std::isfinite(scale) ||
+      (precision == WTFFT_F32 &&
+       std::abs(scale) > std::numeric_limits<float>::max()) ||
+      wtfft::trig_length(n, wtfft::trig_type(basis, sign), basis >= WTFFT_DST_I) >
+          WTFFT_MAX_LENGTH) {
+    errno = EINVAL;
+    return nullptr;
+  }
+  try {
+    if (precision == WTFFT_F32)
+      return new wtfft::RealToReal<float>(n, basis, sign, float(scale),
+                                          orthogonalize != 0);
+    return new wtfft::RealToReal<double>(n, basis, sign, scale, orthogonalize != 0);
+  } catch (...) {
+    errno = ENOMEM;
+    return nullptr;
+  }
+}
+
 wtfft_plan *wtfft_create_nd(int rank, const int *shape, wtfft_kind kind,
                             wtfft_precision precision, int sign,
                             double scale) noexcept {

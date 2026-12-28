@@ -32,6 +32,14 @@ public:
   explicit Plan(std::initializer_list<int> shape, int sign = WTFFT_FORWARD,
                 double scale = 1.0, wtfft_kind kind = WTFFT_C2C)
       : Plan(static_cast<int>(shape.size()), shape.begin(), sign, scale, kind) {}
+  Plan(int n, wtfft_basis basis, int sign = WTFFT_FORWARD, double scale = 1.0,
+       bool orthogonalize = false)
+      : p_(wtfft_create_r2r(n, basis, precision, sign, scale, int(orthogonalize)),
+           wtfft_destroy) {
+    if (!p_)
+      throw std::system_error(errno, std::generic_category(),
+                              "real-to-real FFT plan");
+  }
   wtfft_plan *get() const noexcept { return p_.get(); }
   size_t input_bytes() const noexcept { return wtfft_input_bytes(get()); }
   size_t output_bytes() const noexcept { return wtfft_output_bytes(get()); }

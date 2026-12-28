@@ -32,15 +32,22 @@ void destroy(PyObject *capsule) {
   delete static_cast<Handle *>(PyCapsule_GetPointer(capsule, name));
 }
 
-PyObject *create(PyObject *, PyObject *args) {
+template <bool Trig> PyObject *create(PyObject *, PyObject *args) {
   PyObject *shape;
   int kind, itemsize, sign;
   double scale;
-  if (!PyArg_ParseTuple(args, "O!iiid:create", &PyTuple_Type, &shape, &kind,
-                        &itemsize, &sign, &scale))
+  int orthogonalize = 0;
+  if constexpr (Trig) {
+    if (!PyArg_ParseTuple(args, "O!iiidi:create_r2r", &PyTuple_Type, &shape, &kind,
+                          &itemsize, &sign, &scale, &orthogonalize))
+      return nullptr;
+  } else if (!PyArg_ParseTuple(args, "O!iiid:create", &PyTuple_Type, &shape, &kind,
+                               &itemsize, &sign, &scale))
     return nullptr;
   auto rank = PyTuple_GET_SIZE(shape);
-  if (rank < 1 || rank > WTFFT_MAX_RANK || kind < WTFFT_C2C || kind > WTFFT_R2H ||
+  if (rank < 1 || rank > WTFFT_MAX_RANK ||
+      (Trig ? (rank != 1 || kind < WTFFT_DCT_I || kind > WTFFT_DST_IV)
+            : (kind < WTFFT_C2C || kind > WTFFT_R2H)) ||
       (itemsize != 4 && itemsize != 8)) {
     PyErr_SetString(PyExc_ValueError, "invalid FFT rank, precision or kind");
     return nullptr;
@@ -50,8 +57,8 @@ PyObject *create(PyObject *, PyObject *args) {
     return PyErr_NoMemory();
   h->rank = int(rank);
   h->itemsize = itemsize;
-  h->real_in = kind == WTFFT_R2C || kind == WTFFT_R2H;
-  h->real_out = kind == WTFFT_C2R || kind == WTFFT_H2R;
+  h->real_in = Trig || kind == WTFFT_R2C || kind == WTFFT_R2H;
+  h->real_out = Trig || kind == WTFFT_C2R || kind == WTFFT_H2R;
   for (int i = 0; i < rank; i++) {
     long n = PyLong_AsLong(PyTuple_GET_ITEM(shape, i));
     if (PyErr_Occurred())
@@ -63,8 +70,15 @@ PyObject *create(PyObject *, PyObject *args) {
     h->shape[i] = int(n);
   }
   int error;
-  Py_BEGIN_ALLOW_THREADS h->plan = wtfft_create_nd(
-      h->rank, h->shape, wtfft_kind(kind), wtfft_precision(itemsize), sign, scale);
+  Py_BEGIN_ALLOW_THREADS if constexpr (Trig) {
+    h->plan =
+        wtfft_create_r2r(h->shape[0], wtfft_basis(kind), wtfft_precision(itemsize),
+                         sign, scale, orthogonalize);
+  }
+  else {
+    h->plan = wtfft_create_nd(h->rank, h->shape, wtfft_kind(kind),
+                              wtfft_precision(itemsize), sign, scale);
+  }
   error = errno;
   Py_END_ALLOW_THREADS if (!h->plan) {
     if (error == ENOMEM)
@@ -93,7 +107,7 @@ struct View {
     if (PyObject_GetBuffer(obj, &buf, flags))
       return false;
     bool real = write ? h.real_out : h.real_in;
-    bool compact = write ? h.real_in : h.real_out;
+    bool compact = !real && (write ? h.real_in : h.real_out);
     const char *format = h.itemsize == 8 ? (real ? "d" : "Zd") : (real ? "f" : "Zf");
     if (!buf.format || std::strcmp(buf.format, format) ||
         buf.itemsize != h.itemsize * (real ? 1 : 2) || buf.ndim < h.rank ||
@@ -229,7 +243,9 @@ PyObject *batch_width(PyObject *, PyObject *capsule) {
 }
 PyMethodDef methods[] = {
     {"batch_width", batch_width, METH_O, "Preferred number of independent rows."},
-    {"create", create, METH_VARARGS, "Create a native CPU FFT plan."},
+    {"create_r2r", create<true>, METH_VARARGS,
+     "Create a cosine or sine transform plan."},
+    {"create", create<false>, METH_VARARGS, "Create a native CPU FFT plan."},
     {"execute", execute, METH_VARARGS, "Transform consecutive arrays."},
     {"backend", backend, METH_O, "Report active kernel family."},
     {nullptr, nullptr, 0, nullptr}};

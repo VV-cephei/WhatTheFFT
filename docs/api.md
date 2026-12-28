@@ -72,7 +72,60 @@ np.testing.assert_allclose(restored, spectrum, atol=1e-12)
 
 The named functions can move axes, crop and zero-pad. Use distinct axes. Integer input becomes double precision, float16 becomes float32, and float32/complex64 retain single precision. Complex input to a real forward transform raises TypeError. Calls release the GIL during native execution. The Python wrapper serializes access to one plan. Independent plans can execute concurrently.
 
-Convenience functions cache up to eight plans of at most 2²⁰ points each. Call `clear_cache()` to release them. Larger transforms benefit from explicit plan reuse.
+Fourier and real-to-real convenience functions each cache up to eight plans of at most 2²⁰ points. Larger transforms benefit from explicit plan reuse. `clear_cache()` releases these caches and any cached Hankel coefficients.
+
+`fftfreq`, `rfftfreq`, `fftshift` and `ifftshift` use NumPy’s helpers. For lengths from 0 to 2²⁴, `next_fast_len(n)` and `prev_fast_len(n)` return nearby lengths with factors 2, 3, 5, 7 and 11. Use `real=True` to restrict these to 2, 3 and 5. These are padding hints. An exact-length FFT can be faster, and padding changes the frequency grid.
+
+## Cosine and sine transforms
+
+| Basis | 1D forward and inverse | N-dimensional forward and inverse |
+| --- | --- | --- |
+| Discrete cosine | `dct`, `idct` | `dctn`, `idctn` |
+| Discrete sine | `dst`, `idst` | `dstn`, `idstn` |
+
+Pass the same `type` from 1 to 4 in both directions. The default is 2. The inverse of type II uses the type III kernel and vice versa. The Python functions accept `n` and `axis` or `s` and `axes`, plus `norm`, `orthogonalize` and `out`. Complex input transforms the real and imaginary parts separately. `R2RPlan` accepts real rows and supports the same reuse and closure rules as `Plan`.
+
+```python
+import numpy as np
+import whatthefft as fft
+
+tiles = np.random.default_rng(7).normal(size=(4, 8, 8))
+coeff = fft.dctn(tiles, type=2, axes=(-2, -1), norm="ortho")
+recovered = fft.idctn(coeff, type=2, axes=(-2, -1), norm="ortho")
+np.testing.assert_allclose(recovered, tiles, atol=1e-12)
+
+with fft.R2RPlan(8, "dst", type=4) as sine:
+    rows = sine(tiles)
+np.testing.assert_allclose(fft.idst(rows, type=4), tiles, atol=1e-12)
+```
+
+For one real axis of length *N*, the unscaled pair multiplies by *L*. Use *L* in place of *P* in the normalization table for each axis.
+
+| Basis | L | Restrictions |
+| --- | ---: | --- |
+| DCT-I | 2(N−1) | N ≥ 2, L ≤ 2²⁴ |
+| DST-I | 2(N+1) | L ≤ 2²⁴ |
+| DCT/DST-II, III and IV | 2N | N ≤ 2²⁴, odd type IV requires L ≤ 2²⁴ |
+
+By default `norm="ortho"` also enables endpoint weights. Set `orthogonalize` explicitly to control them independently of the overall scale. Type I cosine weights both endpoints. Type II cosine divides the first output by √2, type II sine divides the last output by √2, and type III multiplies the corresponding input by √2.
+
+For C use `wtfft_create_r2r(n, WTFFT_DCT_II, WTFFT_F64, WTFFT_FORWARD, 1.0, 0)`. For C++ use `whatthefft::Plan<double> forward(n, WTFFT_DCT_II)`. The other bases are `WTFFT_DCT_I` through `WTFFT_DCT_IV` and `WTFFT_DST_I` through `WTFFT_DST_IV`. Use `WTFFT_BACKWARD` and scale 1/L to invert a scale-one forward plan. Native plans take one real axis at a time. Both buffers hold exactly N scalars per row, including in-place execution. The regular batched and strided calls work unchanged.
+
+## Logarithmic Hankel transforms
+
+Install the SciPy extra to use `fht`, `ifht` and `fhtoffset`. The last axis is a real grid spaced by `dln` in log radius. SciPy supplies special functions for the Bessel coefficients. WhatTheFFT performs the forward real and inverse real FFTs. Up to eight coefficient arrays for lengths at most 2²⁰ are cached. Nonzero bias applies double-precision exponential weights.
+
+```python
+import numpy as np
+import whatthefft as fft
+
+a = np.exp(-np.linspace(-4, 4, 257)**2)
+offset = fft.fhtoffset(0.03125, mu=0.5)
+b = fft.fht(a, 0.03125, mu=0.5, offset=offset)
+np.testing.assert_allclose(fft.ifht(b, 0.03125, mu=0.5, offset=offset), a, atol=1e-12)
+```
+
+An unsuitable bias may make the DC coefficient singular. A warning identifies such cases, and the missing coefficient cannot be recovered. On an even grid, `fhtoffset` helps avoid a small real Nyquist coefficient.
 
 ## Implementation
 

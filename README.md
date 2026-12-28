@@ -38,6 +38,8 @@ Choose a transform by the data you have. The 1D functions take `n` and `axis`. T
 
 For odd lengths, pass the full length to `irfft` and `hfft`, or the full shape to their multidimensional variants. The [SciPy examples](integrations/scipy) also show how to set `nfft` on windowed transforms.
 
+For real cosine and sine bases, use [DCT and DST types I–IV](docs/api.md#cosine-and-sine-transforms) and their inverses. The Python package also includes frequency and shift helpers, fast padding lengths and [logarithmic Hankel transforms](docs/api.md#logarithmic-hankel-transforms).
+
 ### Use it in SciPy
 
 ```python
@@ -48,7 +50,7 @@ with scipy_fft.set_backend(scipy_backend, only=True):
     filtered = signal.fftconvolve([1., 2., 3.], [0.5, 0.5])
 ```
 
-The [SciPy context manager](https://docs.scipy.org/doc/scipy/reference/generated/scipy.fft.set_backend.html) scopes the change. Use `only=True` to detect unsupported calls during testing. Omit it to allow fallback for routines such as DCT, multi-worker requests, external plans and extended precision.
+The [SciPy context manager](https://docs.scipy.org/doc/scipy/reference/generated/scipy.fft.set_backend.html) scopes the change. Use `only=True` to detect unsupported calls during testing. Omit it to allow fallback for multi-worker requests, external plans and extended precision.
 
 ### Use it in PyTorch
 

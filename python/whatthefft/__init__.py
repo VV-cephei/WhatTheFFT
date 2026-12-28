@@ -6,7 +6,11 @@ from operator import index
 
 import numpy as np
 
-from . import _core
+from numpy.fft import fftfreq, fftshift, ifftshift, rfftfreq
+
+from . import _core, _hankel, _r2r
+from ._hankel import fht, fhtoffset, ifht
+from ._lengths import next_fast_len, prev_fast_len
 
 _FOURIER_NAMES = (
     "fft",
@@ -28,7 +32,25 @@ _FOURIER_NAMES = (
     "hfftn",
     "ihfftn",
 )
-__all__ = ["Plan", "clear_cache", *_FOURIER_NAMES]
+dct, idct, dctn, idctn = _r2r.dct, _r2r.idct, _r2r.dctn, _r2r.idctn
+dst, idst, dstn, idstn = _r2r.dst, _r2r.idst, _r2r.dstn, _r2r.idstn
+_R2R_NAMES = ("dct", "idct", "dctn", "idctn", "dst", "idst", "dstn", "idstn")
+__all__ = [
+    "fftfreq",
+    "rfftfreq",
+    "fftshift",
+    "ifftshift",
+    "next_fast_len",
+    "prev_fast_len",
+    "fht",
+    "ifht",
+    "fhtoffset",
+    "Plan",
+    "R2RPlan",
+    "clear_cache",
+    *_FOURIER_NAMES,
+    *_R2R_NAMES,
+]
 __version__ = "0.1.0"
 
 
@@ -249,21 +271,71 @@ class Plan:
         self.close()
 
 
+class R2RPlan(Plan):
+    """A reusable one-dimensional DCT or DST on real input rows.
+
+    transform is 'dct' or 'dst' and type is 1, 2, 3 or 4. Use the same
+    type with inverse=True to undo the forward transform. By default,
+    endpoint weights are enabled only for norm='ortho'.
+    """
+
+    __slots__ = ()
+
+    def __init__(
+        self,
+        n,
+        transform="dct",
+        type=2,
+        *,
+        inverse=False,
+        dtype=np.float64,
+        norm="backward",
+        orthogonalize=None,
+    ):
+        n, type = index(n), index(type)
+        _validate((n,))
+        if not isinstance(inverse, (bool, np.bool_)):
+            raise TypeError("inverse must be a boolean")
+        if transform not in ("dct", "dst") or not 1 <= type <= 4:
+            raise ValueError("expected 'dct' or 'dst' and type 1 to 4")
+        if orthogonalize is None:
+            orthogonalize = norm == "ortho"
+        elif not isinstance(orthogonalize, (bool, np.bool_, int, np.integer)):
+            raise TypeError("orthogonalize must be a boolean or None")
+        length = 2 * n
+        if type == 1:
+            length += 2 if transform == "dst" else -2
+            if not length:
+                raise ValueError("DCT-I requires at least two points")
+        if (type == 1 or (type == 4 and n % 2)) and length > 2**24:
+            raise ValueError("extended transform length exceeds 2**24")
+        self._shape = self._input_shape = self._output_shape = (n,)
+        self._input_dtype = self._output_dtype = np.dtype(_precision(dtype))
+        self._inverse = bool(inverse)
+        self._norm = norm
+        basis = type + (4 if transform == "dst" else 0)
+        self._handle = _core.create_r2r(
+            self._shape,
+            basis,
+            self._input_dtype.itemsize,
+            1 if inverse else -1,
+            _scale(length, inverse, norm),
+            int(bool(orthogonalize)),
+        )
+
+
 _cached = lru_cache(maxsize=8)(Plan)
+_cached_r2r = lru_cache(maxsize=8)(R2RPlan)
 
 
 def clear_cache():
     """Release convenience plans. Explicit Plan instances are unaffected."""
     _cached.cache_clear()
+    _cached_r2r.cache_clear()
+    _hankel._cached.cache_clear()
 
 
-def _transform(x, s, axes, norm, out, inverse, real, hermitian=False):
-    a = np.asarray(x)
-    dtype = _precision(a.dtype)
-    real_in = (real and not inverse) or (hermitian and inverse)
-    real_out = (real and inverse) or (hermitian and not inverse)
-    if real_in and a.dtype.kind == "c":
-        raise TypeError("this transform requires real input")
+def _axes(a, s, axes):
     sizes = None if s is None else _tuple(s)
     if axes is None:
         rank = a.ndim if sizes is None else len(sizes)
@@ -280,6 +352,18 @@ def _transform(x, s, axes, norm, out, inverse, real, hermitian=False):
     rank = len(axes)
     if sizes is not None and len(sizes) != rank:
         raise ValueError("shape and axes must have equal length")
+    return sizes, axes
+
+
+def _transform(x, s, axes, norm, out, inverse, real, hermitian=False):
+    a = np.asarray(x)
+    dtype = _precision(a.dtype)
+    real_in = (real and not inverse) or (hermitian and inverse)
+    real_out = (real and inverse) or (hermitian and not inverse)
+    if real_in and a.dtype.kind == "c":
+        raise TypeError("this transform requires real input")
+    sizes, axes = _axes(a, s, axes)
+    rank = len(axes)
     if not rank:
         if real or hermitian:
             raise ValueError("real and Hermitian transforms require at least one axis")

@@ -50,7 +50,7 @@ def test_scipy_keywords():
         check(sp.fft(x=x, n=12, axis=1, workers=1, overwrite_x=False), a)
         check(sp.rfftn(x=x, s=(12, 8), axes=(2, 0)), b)
         with pytest.raises(sp._backend.ua.BackendNotImplementedError):
-            sp.dct(x)
+            sp.fft(x, plan=object())
         with pytest.raises(sp._backend.ua.BackendNotImplementedError):
             sp.fft(x, workers=2)
     with sp.set_backend(scipy_backend):

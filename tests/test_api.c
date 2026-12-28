@@ -25,6 +25,21 @@ int main(void) {
   CHECK(!wtfft_create_nd(1, NULL, WTFFT_C2C, WTFFT_F32, 1, 1) && errno == EINVAL);
   CHECK(!wtfft_create_nd(2, bad_shape, WTFFT_C2C, WTFFT_F32, 1, 1) &&
         errno == EINVAL);
+  CHECK(!wtfft_create_r2r(1, WTFFT_DCT_I, WTFFT_F64, -1, 1, 0) && errno == EINVAL);
+  CHECK(!wtfft_create_r2r(3, WTFFT_DST_II, WTFFT_F32, 0, 1, 0) && errno == EINVAL);
+  CHECK(!wtfft_create_r2r(4, WTFFT_DCT_III, WTFFT_F64, 1, 1, 2) && errno == EINVAL);
+  CHECK(!wtfft_create_r2r(8, WTFFT_DST_IV, WTFFT_F64, 1, NAN, 1) && errno == EINVAL);
+  CHECK(!wtfft_create_r2r(WTFFT_MAX_LENGTH, WTFFT_DST_I, WTFFT_F64, 1, 1, 0) &&
+        errno == EINVAL);
+  {
+    double samples[] = {1, 2, 3, 4};
+    wtfft_plan *t =
+        wtfft_create_r2r(4, WTFFT_DCT_II, WTFFT_F64, WTFFT_FORWARD, 1, 0);
+    CHECK(t && wtfft_input_bytes(t) == sizeof(samples) &&
+          wtfft_output_bytes(t) == sizeof(samples));
+    CHECK(wtfft_execute(t, samples, samples) == 0 && fabs(samples[0] - 20) < 1e-12);
+    wtfft_destroy(t);
+  }
   enum { n = 128 };
   double x[2 * n + 1] = {0}, y[2 * n];
   x[2] = 1;
