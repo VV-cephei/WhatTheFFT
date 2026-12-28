@@ -90,7 +90,7 @@ def pos(x):
     return v
 
 
-def native(root, selected):
+def native(root, selected, inverse=False):
     data = {}
     for suite in SUITES:
         rows = []
@@ -100,7 +100,8 @@ def native(root, selected):
                 if suite == "standard"
                 else [n for n in selected if batch == 1 or n < 16384]
             )
-            for kind in KINDS:
+            for forward_kind in KINDS:
+                kind = ("i" if inverse else "") + forward_kind
                 f = root / "native" / suite / f"{kind}-b{batch}.csv"
                 part = read(f)
                 check(
@@ -117,7 +118,7 @@ def native(root, selected):
                     for key in ("whatthefft", *VENDORS):
                         pos(r[key + "_ns"])
                         if key != "fftw" and not 0 <= float(r[key + "_l2"]) < (
-                            3.17e-5 if kind in ("r32", "c64") else 1e-11
+                            3.17e-5 if forward_kind in ("r32", "c64") else 1e-11
                         ):
                             raise ValueError(f"Numerical mismatch in {f}")
                     for key in VENDORS:
@@ -281,7 +282,7 @@ def summary(v):
     return f"**{wins}/{len(v)} ({wins / len(v):.1%})**. Strictly over 98% requires {target} wins. The gap is {max(0, target - wins)}."
 
 
-def print_native(data):
+def print_native(data, inverse=False):
     def row(name, rows):
         all_ratios = [r["best"] for r in rows]
         print(
@@ -297,7 +298,8 @@ def print_native(data):
         )
 
     a, b = data["standard"], data["validation"]
-    print("## Standalone forward transforms\n")
+    direction = "inverse" if inverse else "forward"
+    print(f"## Standalone {direction} transforms\n")
     print(
         "Wins against all three in the same case", summary([r["best"] for r in a + b])
     )
@@ -306,7 +308,8 @@ def print_native(data):
     row("Standard", a)
     row("Additional sizes", b)
     row("**Total**", a + b)
-    for k in KINDS:
+    for kind in KINDS:
+        k = ("i" if inverse else "") + kind
         row(k, [r for r in a + b if r["kind"] == k])
     print("\n| Additional sizes | FFTW | MKL | PocketFFT | All three | 5% band |")
     print("|---|---:|---:|---:|---:|---:|")
@@ -372,9 +375,15 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("root", type=Path)
     p.add_argument("--native-only", action="store_true")
+    p.add_argument(
+        "--with-inverse",
+        action="store_true",
+        help="also validate and report the same grid of unnormalized inverse transforms",
+    )
     args = p.parse_args()
     selected = lengths(args.root)
     n = native(args.root, selected)
+    inverse = native(args.root, selected, inverse=True) if args.with_inverse else None
     h = None if args.native_only else hosts(args.root, selected)
     print("# CPU benchmark scorecard\n")
     print(
@@ -383,6 +392,8 @@ def main():
     if h:
         print_hosts(h)
     print_native(n)
+    if inverse is not None:
+        print_native(inverse, inverse=True)
     print(
         "Time saved is one minus the geometric mean of the paired ratios within each cell. Planning and allocation boundaries depend on the host. See the [measurement notes](README.md) for scope and limitations."
     )

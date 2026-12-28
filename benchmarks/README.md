@@ -7,16 +7,20 @@ On x86-64 Linux install FFTW3 development headers and both precisions of its sha
 CPU=3 bash benchmarks/run.sh
 # Or check a shorter batch sweep.
 KINDS="c128 r32" CPU=3 BATCH=4 CYCLES=1 bash benchmarks/run.sh 64 480 1024 4096
+# Prefix a kind with i to benchmark an unnormalized inverse transform.
+KINDS="ic128 ic64 ir64 ir32" CPU=3 bash benchmarks/run.sh 240 273 1024 48000
 ```
 
 Outputs go to `benchmarks/runs` by default. Choose an empty `BENCH_DIR` to retain multiple runs. Change `CPU` to an allowed core on the host. `FFTW_ROOT` optionally specifies a prefix for headers and libraries.
 
 - `c128` and `c64` measure complex double and complex float. `r64` and `r32` measure real double and real float input with a compact complex result.
-- All four implementations receive identical, 64-byte aligned, contiguous, out-of-place buffers. One CPU thread, forward sign, scale one. Plans are reused. Planning, allocation by the caller, input generation and verification are excluded from timing. Work inside a library call is timed.
+- All four implementations receive identical, 64-byte aligned, contiguous, out-of-place buffers. Use one CPU thread, scale one and the same direction for every implementation. The default sweep uses the forward sign. Plans are reused. Planning, allocation by the caller, input generation and verification are excluded from timing. Work inside a library call is timed.
 - FFTW uses MEASURE. oneMKL uses a committed sequential DFTI descriptor. PocketFFT uses its public header API with a one-entry plan cache and multithreading disabled. WhatTheFFT uses the shared library. Both C++ compilation paths use local CPU tuning.
 - Before timing, compare every implementation with FFTW on impulses, constants and seeded random arrays. Reject changed inputs or excessive relative L2 error. The reported error is the maximum per row over all trials. Agreement with FFTW is a cross-check, not an independent high-precision reference.
 - Each cycle includes all 24 execution orders once, shuffled. Three cycles give 72 paired blocks. Repetition count is calibrated from the slowest implementation. Values in `*_ns` are median nanoseconds **per transform**. The `vs_*` columns are median paired WhatTheFFT time divided by competitor time. Below one favors WhatTheFFT. `wins_*` counts individual paired blocks.
 - Timing variation and planning choices can flip close results. Rerun on the intended host with its actual shapes and batch sizes.
+
+For real inverse transforms the input contains `n // 2 + 1` complex bins. The DC bin and the Nyquist bin for even lengths have zero imaginary part. FFTW plans request `FFTW_PRESERVE_INPUT` for these calls. Every library must leave its input unchanged.
 
 ## Full comparison and independent sizes
 
@@ -31,6 +35,8 @@ python benchmarks/accuracy.py --max-power 22 \
   --lengths $(awk -F, 'NR>1 {print $1}' "$run/holdout.csv") > "$run/accuracy.csv"
 python benchmarks/report.py "$run" --native-only
 ```
+
+To measure both directions, export `KINDS="c128 c64 r64 r32 ic128 ic64 ir64 ir32"` before invoking the suite in a new directory, then pass `--with-inverse` to the report command. The two scorecards use the same sizes and independent timings. Run `accuracy.py --inverse` with the same size options to check inverse numerical error separately.
 
 The standard grid is 19 powers of two from 16 through 4,194,304 and 14 other lengths in four formats. A second grid uses a seeded draw of 60 non-powers of two outside the development list. The draw includes two lengths in each of five logarithmic ranges for each of six disjoint factor families. These cover even 2/3/5-smooth numbers, odd 3/5/7-smooth numbers, even multiples of 7, factors 11 or 13, larger factors in composites and primes. All 60 are timed at batch one. The 36 below 16,384 also run at batch eight. This distribution deliberately tests difficult lengths. It does not estimate the frequency of shapes in applications.
 
