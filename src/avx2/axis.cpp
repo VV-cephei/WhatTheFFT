@@ -63,13 +63,15 @@ template <class T> struct BatchGroup final : RowGroup<T> {
       a[j] = {O::load(r), O::load(i)};
     }
     auto b = fft.apply(a);
-    if (factor != T(1))
-      for (int i = 0; i < fft.n; i++)
-        b[i] = lane::times_scalar(b[i], factor);
+
     j = 0;
     for (; j + L <= fft.n; j += L) {
       Z rows[L];
+      // Scale while the transposed results are still in registers.
       Layout::transpose(b + j, rows);
+      if (factor != T(1))
+        for (auto &z : rows)
+          z = lane::times_scalar(z, factor);
       for (int l = 0; l < L; l++)
         Layout::store(y + l * sy + 2 * j,
                       Swap ? Layout::exchange(rows[l]) : rows[l]);
@@ -79,7 +81,7 @@ template <class T> struct BatchGroup final : RowGroup<T> {
       O::store(r, Swap ? b[j].i : b[j].r);
       O::store(i, Swap ? b[j].r : b[j].i);
       for (int l = 0; l < L; l++)
-        Pair<T>{r[l], i[l]}.store(y + Layout::map(l) * sy + 2 * j);
+        (Pair<T>{r[l], i[l]} * factor).store(y + Layout::map(l) * sy + 2 * j);
     }
   }
   size_t run(const T *x, T *y, size_t sx, size_t sy, size_t count) override {

@@ -149,8 +149,10 @@ def family(n):
     return "even-7" if n % 7 == 0 else "even-235"
 
 
-def draw(seed, excluded=()):
+def draw(seed, excluded=(), previously_timed=()):
+    """Keep the grid fixed. Only revisit timed sizes in exhausted buckets."""
     skip = DEVELOPMENT.union(excluded)
+    seen = set(previously_timed)
     rng = random.Random(seed)
     result = []
     for low, high in zip(BANDS, BANDS[1:]):
@@ -163,9 +165,25 @@ def draw(seed, excluded=()):
                 raise ValueError(
                     f"insufficient unseen {label} lengths in [{low}, {high})"
                 )
-            for n in rng.sample(groups[label], 2):
+            fresh = [n for n in groups[label] if n not in seen]
+            selected = rng.sample(fresh, min(2, len(fresh)))
+            if len(selected) < 2:
+                pool = [n for n in groups[label] if n in seen]
+                selected.extend(rng.sample(pool, 2 - len(selected)))
+            for n in selected:
                 result.append((n, label, low, high))
     rng.shuffle(result)
+    return result
+
+
+def lengths(paths):
+    result = set()
+    for path in paths:
+        with path.open() as f:
+            result.update(
+                int(r["n"])
+                for r in csv.DictReader(line for line in f if not line.startswith("#"))
+            )
     return result
 
 
@@ -179,15 +197,19 @@ def main():
         default=[],
         help="Exclude previous measurements in a CSV with an n column. Repeat for multiple files.",
     )
+    p.add_argument(
+        "--prefer-unseen",
+        type=Path,
+        action="append",
+        default=[],
+        help="Avoid these lengths unless a bucket runs out. --exclude always wins.",
+    )
     args = p.parse_args()
-    excluded = set()
-    for path in args.exclude:
-        with path.open() as f:
-            excluded.update(
-                int(r["n"])
-                for r in csv.DictReader(line for line in f if not line.startswith("#"))
-            )
-    sample = draw(args.seed, excluded)
+    seen = lengths(args.prefer_unseen)
+    sample = draw(args.seed, lengths(args.exclude), seen)
+    reused = sorted(n for n, *_ in sample if n in seen)
+    if seen:
+        print(f"{len(reused)} revisited development lengths {reused}", file=sys.stderr)
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["n", "family", "min_inclusive", "max_exclusive", "seed"])
     for row in sample:

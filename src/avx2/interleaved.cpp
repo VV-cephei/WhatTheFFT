@@ -93,8 +93,9 @@ template <int R, class T> inline void small_dft(typename Ops<T>::V *z, int sign)
     z[1] = a - z[1];
   } else if constexpr (R == 3) {
     V a = z[1] + z[2], b = z[1] - z[2];
-    V c = z[0] - O::splat(0.5) * a;
-    V d = O::imaginary(b, sign) * O::splat(0.86602540378443864676);
+    V c = O::madd(O::splat(-0.5), a, z[0]);
+    // Put the alternating signs on the constants, outside the data path.
+    V d = O::flip(b) * O::imaginary(O::splat(0.86602540378443864676), sign);
     z[0] += a;
     z[1] = c + d;
     z[2] = c - d;
@@ -107,11 +108,12 @@ template <int R, class T> inline void small_dft(typename Ops<T>::V *z, int sign)
     z[3] = b - d;
   } else if constexpr (R == 5) {
     V a = z[1] + z[4], b = z[2] + z[3];
-    V c = O::imaginary(z[1] - z[4], sign), d = O::imaginary(z[2] - z[3], sign);
-    V f = z[0] - O::splat(0.25) * (a + b),
+    V c = O::flip(z[1] - z[4]), d = O::flip(z[2] - z[3]);
+    V f = O::madd(O::splat(-0.25), a + b, z[0]),
       g = O::splat(0.5590169943749474241) * (a - b);
-    V s = O::splat(0.95105651629515357212), t = O::splat(0.58778525229247312917);
-    V u = c * s + d * t, v = c * t - d * s;
+    V s = O::imaginary(O::splat(0.95105651629515357212), sign),
+      t = O::imaginary(O::splat(0.58778525229247312917), sign);
+    V u = O::madd(c, s, d * t), v = O::madd(d, -s, c * t);
     z[0] += a + b;
     z[1] = (f + g) + u;
     z[4] = (f + g) - u;
@@ -140,8 +142,8 @@ template <int R, class T> inline void small_dft(typename Ops<T>::V *z, int sign)
     for (int j = 1; j <= 3; j++) {
       V a = z[0], b = O::splat(0);
       for (int k = 0; k < 3; k++) {
-        a += O::splat(c[j * (k + 1) % 7]) * sums[k];
-        b += O::splat(s[j * (k + 1) % 7]) * diffs[k];
+        a = O::madd(O::splat(c[j * (k + 1) % 7]), sums[k], a);
+        b = O::madd(O::splat(s[j * (k + 1) % 7]), diffs[k], b);
       }
       z[j] = a + b;
       z[7 - j] = a - b;
@@ -357,13 +359,85 @@ template <class T> class Interleaved final : public Kernel<T> {
         z[t + 3 * k] = b[k];
     }
   }
+  // Good-Thomas for a 3 by 5 digit. Reading at 5*j+3*h gives bin
+  // (k%3,k%5) without multiplying the intermediate rows by phases.
+  inline __attribute__((always_inline)) void fifteen(V *z) const {
+    V b[3][5];
+    for (int h = 0; h < 5; h++) {
+      V a[3];
+      for (int j = 0; j < 3; j++)
+        a[j] = z[(5 * j + 3 * h) % 15];
+      small_dft<3, T>(a, sign);
+      for (int j = 0; j < 3; j++)
+        b[j][h] = a[j];
+    }
+    for (int j = 0; j < 3; j++)
+      small_dft<5, T>(b[j], sign);
+    for (int i = 0; i < 15; i++)
+      z[i] = b[i % 3][i % 5];
+  }
   template <int R> inline __attribute__((always_inline)) void butterfly(V *z) const {
     if constexpr (R <= 7)
       small_dft<R, T>(z, sign);
     else if constexpr (R == 9)
       nine(z);
+    else if constexpr (R == 15)
+      fifteen(z);
     else
       odd<R, T>(z, sign);
+  }
+
+  // The two low digits are coprime. Reading at j*U + l*R makes the two
+  // transforms independent, with the output selected by (f%U, f%R).
+  template <int U, int R>
+  void start_coprime(const T *__restrict x, T *__restrict dest) const {
+    static_assert((U == 2 || U == 4) && (R & 1) && L >= U);
+    const int stride = n / (U * R);
+    for (int t = 0; t < stride; t += L) {
+      // Recompute the overlap for a partial final packet. The last
+      // lane always stays inside its group, including for odd strides.
+      const int i = std::min(t, stride - L);
+      V a[U][R];
+      for (int j = 0; j < R; j++) {
+        V b[U];
+        for (int l = 0; l < U; l++)
+          b[l] = O::load(x + 2 * (i + ((j * U + l * R) % (U * R)) * stride));
+        butterfly<U>(b);
+        for (int l = 0; l < U; l++)
+          a[l][j] = b[l];
+      }
+      for (int l = 0; l < U; l++)
+        butterfly<R>(a[l]);
+      if constexpr (L == 2) {
+        for (int f = 0; f < U * R; f += 2) {
+          V v = a[0][f % R], w = a[1][(f + 1) % R];
+          O::store(dest + 2 * (i * U * R + f), _mm256_permute2f128_pd(v, w, 0x20));
+          O::store(dest + 2 * ((i + 1) * U * R + f),
+                   _mm256_permute2f128_pd(v, w, 0x31));
+        }
+      } else {
+        for (int f = 0; f + 4 <= U * R; f += 4) {
+          V v[4], w[4];
+          for (int c = 0; c < 4; c++)
+            v[c] = a[c % U][(f + c) % R];
+          O::transpose(w, v);
+          for (int c = 0; c < 4; c++)
+            O::store(dest + 2 * ((i + c) * U * R + f), w[c]);
+        }
+        if constexpr (U == 2) {
+          // Two bins remain per group. Transpose the two complex
+          // vectors into four pairs without writing past the last one.
+          auto u = _mm256_castps_pd(a[0][R - 2]), v = _mm256_castps_pd(a[1][R - 1]);
+          auto e = _mm256_castpd_ps(_mm256_unpacklo_pd(u, v));
+          auto o = _mm256_castpd_ps(_mm256_unpackhi_pd(u, v));
+          T *z = dest + 2 * ((i + 1) * U * R - 2);
+          _mm_storeu_ps(z, _mm256_castps256_ps128(e));
+          _mm_storeu_ps(z + 2 * U * R, _mm256_castps256_ps128(o));
+          _mm_storeu_ps(z + 4 * U * R, _mm256_extractf128_ps(e, 1));
+          _mm_storeu_ps(z + 6 * U * R, _mm256_extractf128_ps(o, 1));
+        }
+      }
+    }
   }
 
   void start2(const T *x, T *dest) const {
@@ -445,6 +519,8 @@ template <class T> class Interleaved final : public Kernel<T> {
   template <bool Scale, bool Tail>
   void pass(const Pass &p, const T *src, T *dst) const {
     switch (p.radix) {
+    case 15:
+      return stage<15, Scale, Tail>(p, src, dst);
     case 2:
       return stage<2, Scale, Tail>(p, src, dst);
     case 3:
@@ -471,19 +547,23 @@ public:
     // the wide odd butterflies for 11 and 13 rarely pay for themselves.
     constexpr int width_lanes = 32 / sizeof(T);
     int groups = n / first;
-    if ((direct_columns(first) && groups >= width_lanes) ||
-        (first > 13 && first <= 4096 && groups > width_lanes / 2 &&
-         rader_eligible(first) &&
-         (groups % width_lanes == 0 || groups >= 2 * width_lanes ||
-          ((first - 1) % 11 && (first - 1) % 13))))
-      columns = std::make_unique<PrimeStage<T>>(first, sign, groups >= width_lanes);
-    else if (first > 13)
-      inner = complex_plan<T>(first, sign, T(1));
+    // Only an odd residual needs a separate column plan. An even
+    // first radix here is always a built-in butterfly.
+    if ((first & 1) && first > 13) {
+      if ((direct_columns(first) && groups >= width_lanes) ||
+          (first <= 4096 && groups > width_lanes / 2 && rader_eligible(first) &&
+           (groups % width_lanes == 0 || groups >= 2 * width_lanes ||
+            ((first - 1) % 11 && (first - 1) % 13))))
+        columns =
+            std::make_unique<PrimeStage<T>>(first, sign, groups >= width_lanes);
+      else
+        inner = complex_plan<T>(first, sign, T(1));
+    }
     if (n % 9 == 0)
       for (int j : {1, 2, 4})
         roots9[j] = Pair<T>::root(sign * j, 9);
     int width = first;
-    for (int r : {4, 9, 3, 5, 7, 11, 13, 2}) {
+    for (int r : {4, 15, 9, 3, 5, 7, 11, 13, 2}) {
       if (r == 9 && width < 4)
         continue;
       while ((n / width) % r == 0) {
@@ -507,6 +587,29 @@ public:
       }
     }
     switch (first) {
+    case 6:
+      start_coprime<2, 3>(x, a);
+      break;
+    case 10:
+      start_coprime<2, 5>(x, a);
+      break;
+    case 14:
+      start_coprime<2, 7>(x, a);
+      break;
+    case 22:
+      start_coprime<2, 11>(x, a);
+      break;
+    case 26:
+      start_coprime<2, 13>(x, a);
+      break;
+    case 12:
+      if constexpr (L == 4)
+        start_coprime<4, 3>(x, a);
+      break;
+    case 20:
+      if constexpr (L == 4)
+        start_coprime<4, 5>(x, a);
+      break;
     case 2:
       if constexpr (L == 2)
         start2(x, a);
@@ -530,7 +633,7 @@ public:
       start_odd<13>(x, a);
       break;
     }
-    if (first == 4 || (first == 2 && L == 2))
+    if (first % L == 0)
       finish<false>(a, b, out);
     else
       finish<true>(a, b, out);
@@ -563,6 +666,20 @@ template <class T> KernelPtr<T> interleaved_plan(int n, int sign, T scale) {
       return {};
     }
     return std::make_unique<Interleaved<T>>(n, sign, scale, rest);
+  }
+  // Fuse the initial coprime digits to eliminate one twiddle pass
+  // and one trip through scratch. Keep enough independent columns for
+  // a full input packet. Limit a four-way transpose to 20 bins to
+  // keep the number of live vectors small.
+  constexpr int L = Ops<T>::lanes;
+  if (n % 4 == 2 || (L == 4 && n % 8 == 4)) {
+    const int u = (n % 4 == 2) ? 2 : 4;
+    for (int r : {5, 3, 7, 11, 13}) {
+      if (u == 4 && r > 5)
+        break;
+      if (n % r == 0 && n / (u * r) >= L)
+        return std::make_unique<Interleaved<T>>(n, sign, scale, u * r);
+    }
   }
   // At least one full vector must fit in each first-stage input group.
   // Radix 4 has a scalar cleanup loop for short transforms.

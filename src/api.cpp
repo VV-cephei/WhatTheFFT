@@ -1,5 +1,11 @@
 #include "convolution.hpp"
 #include "mixed.hpp"
+#if !defined(WTFFT_NO_SIMD128) && (defined(__GNUC__) || defined(__clang__)) &&      \
+    !defined(_MSC_VER) &&                                                           \
+    (defined(__SSE2__) || defined(__ARM_NEON) || defined(__wasm_simd128__))
+#define WTFFT_HAVE_SIMD128 1
+#include "packet.hpp"
+#endif
 #include "r2r.hpp"
 #include "real.hpp"
 #include "whatthefft.h"
@@ -42,6 +48,10 @@ template <class T> KernelPtr<T> complex_plan(int n, int sign, T scale) {
       return kernel;
   }
 #endif
+#ifdef WTFFT_HAVE_SIMD128
+  if (auto result = packet_plan(n, sign, scale))
+    return result;
+#endif
   auto factors = Mixed<T>::factors(n);
   if (n > 1 && factors.empty() && Rader<T>::available(n))
     return std::make_unique<Rader<T>>(n, sign, scale);
@@ -64,6 +74,13 @@ template <class T> KernelPtr<T> real_plan(int n, int sign, T scale) {
     if (auto p = decimation_plan<T>(n, sign, scale))
       return p;
   }
+#endif
+#ifdef WTFFT_HAVE_SIMD128
+#ifdef WTFFT_HAVE_AVX2
+  if (!has_avx2())
+#endif
+    if (auto p = packet_real<T>(n, sign, scale))
+      return p;
 #endif
   if ((n & 1) && n >= 17 && n == residual(n) && !Rader<T>::available(n)) {
 #ifdef WTFFT_HAVE_AVX2

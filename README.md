@@ -2,7 +2,7 @@
 
 **Fourier transforms for C, C++ and Python.** One CPU thread per plan, reusable workspace, and no FFT library dependencies. Released under [0BSD](LICENSE).
 
-WhatTheFFT computes real and complex FFTs in single or double precision. It supports batches, multiple dimensions, powers of two, mixed radices and prime lengths. On x86-64 with AVX2 and FMA, optimized kernels cover powers of two and many lengths built from factors 2, 3, 5, 7, 11 and 13. Other sizes and CPUs have a portable C++17 path.
+WhatTheFFT computes real and complex FFTs in single or double precision. It supports batches, multiple dimensions, powers of two, mixed radices and prime lengths. On x86-64 with AVX2 and FMA, optimized kernels cover powers of two and many lengths built from factors 2, 3, 5, 7, 11 and 13. The portable C++17 path can use 128-bit vectors on SSE2, Arm NEON and WebAssembly SIMD targets, with scalar fallbacks for other builds and sizes.
 
 [Coverage by operation and host](docs/coverage.md) · [Ten host integrations](integrations) · [CPU benchmark results](benchmarks/results/3700x-v3/SCORECARD.md) · [API and memory layout](docs/api.md)
 

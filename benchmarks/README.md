@@ -55,7 +55,9 @@ CPU=3 BENCH_DIR=build/replay REPLAY=benchmarks/results/3700x-v1/holdout.csv \
   bash benchmarks/suite.sh
 ```
 
-For a fresh draw, commit the implementation and all exclusions before sampling. By default the first eight hexadecimal digits of the commit select the seed. The extra lengths file records development measurements beyond the first sweep. Add another `--exclude` for every additional set of previously timed lengths. The generator fails if too few unseen lengths remain in a family.
+For a fresh draw, commit the implementation and all exclusions before sampling. By default the first eight hexadecimal digits of the commit select the seed. The extra lengths file records development measurements beyond the first sweep. Add another `--exclude` for every additional set of previously timed lengths. The generator fails if too few eligible lengths remain in a family and size range.
+
+Once a bucket has fewer than two previously untimed sizes, the same grid can still serve as a regression test. Put any additional development lengths in a CSV with an `n` column and pass `--prefer-unseen FILE`. After hard exclusions, the generator samples uniformly from the untimed lengths first and fills any remaining slots from that bucket’s timed lengths. It reports every reused length on standard error. Report results on the untimed subset separately. Keep `--exclude` for every prior validation manifest.
 
 ```sh
 CPU=3 BENCH_DIR=build/fresh bash benchmarks/suite.sh \

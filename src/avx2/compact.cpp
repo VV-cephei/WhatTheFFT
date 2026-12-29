@@ -2,6 +2,7 @@
 #include "packed.hpp"
 #include "single.hpp"
 #include <array>
+#include <numeric>
 
 namespace wtfft {
 namespace {
@@ -15,10 +16,97 @@ template <class T, int S> class Compact final : public Kernel<T> {
   using Z = typename U::Z;
   static constexpr int L = U::L, P = L / 4;
   static constexpr int N = S * P * L;
+  // When S has coprime small factors, the Good-Thomas index map
+  // eliminates the twiddles between digits. The float kernel keeps
+  // two columns per packet. Fuse its 3-by-5 and 6-by-5 cases.
+  static constexpr int first_factor() {
+    for (int r : {8, 6, 4, 3, 2})
+      if (S % r == 0 && (S / r == 3 || S / r == 5 || S / r == 7 || S / r == 15) &&
+          std::gcd(r, S / r) == 1)
+        return r;
+    return 1;
+  }
+  static constexpr int A = first_factor();
+  static constexpr int B = S / A == 15 ? 3 : S / A;
+  static constexpr int C = S / A == 15 ? 5 : 1;
+  static constexpr bool coprime =
+      A >= 2 && B >= 2 && (P == 1 ? S > 6 : A % 3 == 0 && B == 5);
+  static_assert(!coprime || (S == A * B * C && (P == 1 || C == 1)));
+  // Read at a*B*C+b*A*C+c*A*B modulo S. Bin k then has coordinates
+  // (k%A, k%B, k%C) with no extra rotation between these transforms.
+  static constexpr int index(int i) {
+    int a = i % A, b = (i / A) % B, c = i / (A * B);
+    return (a * B * C + b * A * C + c * A * B) % S;
+  }
+  static constexpr auto input_order() {
+    std::array<int, S> p{};
+    for (int i = 0; i < S; i++)
+      p[i] = index(i);
+    return p;
+  }
+  static constexpr auto output_order() {
+    std::array<int, S> p{};
+    for (int i = 0; i < S; i++)
+      p[((i % A) * B + (i % B)) * C + i % C] = i;
+    return p;
+  }
+  template <bool Swap>
+  static Z *coprime_pass(Z *__restrict x, Z *__restrict b, T *__restrict y,
+                         const Z *__restrict w) {
+    static constexpr auto in = input_order();
+    static constexpr auto output = output_order();
+    for (int j = 0; j < B * C; j++) {
+      for (int k = 0; k < P; k++) {
+        Z a[A];
+        for (int t = 0; t < A; t++) {
+          int pos = in[A * j + t];
+          a[t] = U::mul(x[P * pos + k], w[A * j + t]);
+        }
+        lane::dft<A>(a);
+        for (int t = 0; t < A; t++)
+          b[P * (B * C * t + j) + k] = a[t];
+      }
+    }
+#pragma GCC unroll 8
+    for (int i = 0; i < A; i++) {
+      for (int j = 0; j < C; j++) {
+        for (int k = 0; k < P; k++) {
+          Z a[B];
+          for (int t = 0; t < B; t++)
+            a[t] = b[P * (i * B * C + B * j + t) + k];
+          lane::dft<B>(a);
+          for (int t = 0; t < B; t++) {
+            if constexpr (C == 1) {
+              int pos = output[i * B + t];
+              if constexpr (P == 1)
+                U::store(y + 8 * pos, Swap ? U::exchange(a[t]) : a[t]);
+              else
+                x[P * pos + k] = a[t];
+            } else
+              x[P * ((i * B + t) * C + j) + k] = a[t];
+          }
+        }
+      }
+    }
+    if constexpr (C > 1) {
+      static_assert(P == 1);
+      for (int i = 0; i < A * B; i++) {
+        Z a[C];
+        for (int j = 0; j < C; j++)
+          a[j] = x[i * C + j];
+        lane::dft<C>(a);
+        for (int t = 0; t < C; t++)
+          U::store(y + 8 * output[i * C + t], Swap ? U::exchange(a[t]) : a[t]);
+      }
+    }
+    return x;
+  }
   bool swap;
-  std::array<Z, S - 1> weights;
+  std::array<Z, S - 1 + coprime> weights;
   std::array<Z, P == 2 ? 3 * ((S + 1) / 2) : 0> last;
   static constexpr int radix(int n) {
+    if (n == 7)
+      return 7;
     if constexpr (P == 1) {
       if (n % 2 == 0 && __builtin_ctz(n) % 2)
         return n % 3 == 0 ? 6 : 2;
@@ -69,14 +157,18 @@ template <class T, int S> class Compact final : public Kernel<T> {
         tmp[2 * i + 1] = z.b;
       }
     }
-    Z *v = pass<1, Swap>(tmp, tmp + P * S, y, weights.data());
+    Z *v;
+    if constexpr (coprime)
+      v = coprime_pass<Swap>(tmp, tmp + P * S, y, weights.data());
+    else
+      v = pass<1, Swap>(tmp, tmp + P * S, y, weights.data());
     if constexpr (P == 2) {
       for (int j = 0; j < S; j += 2) {
         // Repeat one group for odd S, keeping the final stores in range.
         int i = std::min(j, S - 2);
         Z z[4];
-        single::Pack::interleave(v[2 * i], v[2 * i + 2], z[0], z[2]);
-        single::Pack::interleave(v[2 * i + 1], v[2 * i + 3], z[1], z[3]);
+        single::Pack::interleave(v[2 * i], v[2 * i + 2], z[0], z[1]);
+        single::Pack::interleave(v[2 * i + 1], v[2 * i + 3], z[2], z[3]);
         for (int k = 1; k < 4; k++)
           z[k] = U::mul(z[k], last[3 * (j / 2) + k - 1]);
         lane::dft<4>(z);
@@ -89,20 +181,31 @@ template <class T, int S> class Compact final : public Kernel<T> {
 public:
   explicit Compact(int sign) : swap(sign < 0) {
     Z *w = weights.data();
-    for (int width = 1; width < S;) {
-      int r = radix(S / width);
-      for (int i = 0; i < width; i++)
-        for (int k = 1; k < r; k++) {
-          if constexpr (P == 1) {
-            T a[2 * L];
-            for (int t = 0; t < L; t++)
-              Pair<T>::root(k * (4 * i + t), 4 * r * width).store(a + 2 * t);
-            *w++ = U::load(a);
-          } else
-            *w++ = single::Pack::phases(4 * i, k, 4 * r * width, true);
-        }
-      width *= r;
-    }
+    if constexpr (coprime) {
+      for (int i = 0; i < S; i++) {
+        if constexpr (P == 1) {
+          T a[2 * L];
+          for (int t = 0; t < L; t++)
+            Pair<T>::root(index(i) * t, 4 * S).store(a + 2 * t);
+          *w++ = U::load(a);
+        } else
+          *w++ = single::Pack::phases(0, index(i), 4 * S, true);
+      }
+    } else
+      for (int width = 1; width < S;) {
+        int r = radix(S / width);
+        for (int i = 0; i < width; i++)
+          for (int k = 1; k < r; k++) {
+            if constexpr (P == 1) {
+              T a[2 * L];
+              for (int t = 0; t < L; t++)
+                Pair<T>::root(k * (4 * i + t), 4 * r * width).store(a + 2 * t);
+              *w++ = U::load(a);
+            } else
+              *w++ = single::Pack::phases(4 * i, k, 4 * r * width, true);
+          }
+        width *= r;
+      }
     if constexpr (P == 2)
       for (int j = 0; j < S; j += 2)
         for (int k = 1; k < 4; k++)
@@ -130,9 +233,11 @@ template <class T> KernelPtr<T> compact_plan(int n, int sign) {
       COMPACT(6);
       COMPACT(10);
       COMPACT(12);
+      COMPACT(14);
       COMPACT(18);
       COMPACT(20);
       COMPACT(24);
+      COMPACT(28);
       COMPACT(30);
       COMPACT(36);
       COMPACT(40);
@@ -146,15 +251,20 @@ template <class T> KernelPtr<T> compact_plan(int n, int sign) {
       return {};
     switch (n / 16) {
       COMPACT(3);
+      COMPACT(5);
       COMPACT(6);
+      COMPACT(7);
       COMPACT(9);
+      COMPACT(10);
       COMPACT(12);
+      COMPACT(14);
       COMPACT(15);
       COMPACT(18);
       COMPACT(20);
       COMPACT(24);
       COMPACT(25);
       COMPACT(27);
+      COMPACT(28);
       COMPACT(30);
     }
   }

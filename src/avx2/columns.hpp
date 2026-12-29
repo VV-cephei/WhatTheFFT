@@ -89,7 +89,9 @@ template <class T> struct Column {
   std::unique_ptr<Z[]> first, second;
   explicit Column(int n) : n(n), first(new Z[n]), second(new Z[n]) {
     int width = 1;
-    for (int r : {4, 3, 5, 7, 11, 13, 2})
+    // Keep radix-four groups intact. Fuse a remaining factor of two
+    // with a three or a five to avoid an entire read and write pass.
+    for (int r : {4, 6, 10, 3, 5, 7, 11, 13, 2})
       while (n / width % r == 0) {
         stages.emplace_back(n, width, r);
         width *= r;
@@ -126,8 +128,9 @@ template <class T> struct Column {
       RADIX(3);
       RADIX(4);
       RADIX(5);
-    case 7:
-      return run<7>(p, x, y);
+      RADIX(6);
+      RADIX(7);
+      RADIX(10);
     case 11:
       return run<11>(p, x, y);
     case 13:
@@ -139,6 +142,10 @@ template <class T> struct Column {
     // The input may be the first work buffer. The first pass always
     // writes to the second buffer before the first can be reused.
     Z *a = second.get(), *b = first.get();
+    if (stages.size() == 1) {
+      pass<true, true>(stages.front(), input, a);
+      return a;
+    }
     pass<true, false>(stages[0], input, a);
     for (size_t k = 1; k < stages.size(); k++) {
       if (k + 1 == stages.size())

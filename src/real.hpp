@@ -16,7 +16,11 @@ template <class T> class Real final : public Kernel<T> {
     if (m >= 8 && has_avx2())
       return avx2_pairs(x, out, rotation.data(), m, factor);
 #endif
-    for (int k = 1; k <= m / 2; k++) {
+    int first = 1;
+#ifdef WTFFT_HAVE_SIMD128
+    first = Packet<T>::mirrored(x, out, rotation.data(), m, factor);
+#endif
+    for (int k = first; k <= m / 2; k++) {
       auto p = Z::load(x + 2 * k), q = Z::load(x + 2 * (m - k)).conj();
       auto u = p + q, v = (p - q) * Z::load(rotation.data() + 2 * k);
       ((u + v) * factor).store(out + 2 * k);

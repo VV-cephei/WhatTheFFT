@@ -70,9 +70,9 @@ class Single final : public Kernel<float>, private Pack {
         d = rotate(src[i + 3 * stride], w[0].d);
       Z f = a + c, g = a - c, h = b + d, k = b - d;
       Z u{g.r - k.i, g.i + k.r}, v{g.r + k.i, g.i - k.r};
-      int j = 8 * (i / 2) + 2 * (i % 2);
-      interleave(f + h, u, dst[j], dst[j + 4]);
-      interleave(f - h, v, dst[j + 1], dst[j + 5]);
+      int j = 4 * i;
+      interleave(f + h, u, dst[j], dst[j + 2]);
+      interleave(f - h, v, dst[j + 1], dst[j + 3]);
     }
   }
   template <int N, bool Swap> void execute(const float *x, float *y) {

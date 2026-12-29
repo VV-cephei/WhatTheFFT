@@ -16,7 +16,7 @@ struct Pack {
     // stores. The first 16-point pass has two copies of a four-bin row.
     constexpr int lanes[] = {0, 1, 4, 5, 2, 3, 6, 7};
     for (int k = 0; k < 8; k++) {
-      int index = first ? lanes[k] % 4 : lanes[k];
+      int index = first ? k / 2 : lanes[k];
       auto z = Pair<float>::root((offset + index) * mult, n);
       r[k] = z.r;
       i[k] = z.i;
@@ -33,37 +33,31 @@ struct Pack {
     V r = e + g, t = e - g, u = _mm256_addsub_ps(f, h), v = _mm256_addsub_ps(f, -h);
     if constexpr (Swap)
       std::swap(u, v);
-    auto pack = [](V p, V q) {
-      V a = _mm256_permute2f128_ps(p, q, 0x20),
-        b = _mm256_permute2f128_ps(p, q, 0x31);
-      V real = _mm256_shuffle_ps(a, b, 0x44), imag = _mm256_shuffle_ps(a, b, 0xee);
-      if constexpr (Swap)
-        return Z{imag, real};
-      return Z{real, imag};
-    };
-    return {pack(_mm256_unpacklo_ps(r, u), _mm256_unpacklo_ps(t, v)),
-            pack(_mm256_unpackhi_ps(r, u), _mm256_unpackhi_ps(t, v))};
+    // Gather neighboring columns in pairs. All four residues are
+    // in bin order with lane pairs [0,0,1,1,2,2,3,3].
+    auto ar = _mm256_shuffle_ps(r, u, 0x88), ai = _mm256_shuffle_ps(r, u, 0xdd);
+    auto br = _mm256_shuffle_ps(t, v, 0x88), bi = _mm256_shuffle_ps(t, v, 0xdd);
+    Z lo{_mm256_permute2f128_ps(ar, br, 0x20), _mm256_permute2f128_ps(ai, bi, 0x20)};
+    Z hi{_mm256_permute2f128_ps(ar, br, 0x31), _mm256_permute2f128_ps(ai, bi, 0x31)};
+    if constexpr (Swap) {
+      std::swap(lo.r, lo.i);
+      std::swap(hi.r, hi.i);
+    }
+    return {lo, hi};
   }
 
   static inline void join(Z a, Z b, Z &x, Z &y) {
     constexpr float c = 0.7071067811865475244f;
-    b = rotate(b, {_mm256_setr_ps(1, c, 1, c, 0, -c, 0, -c),
-                   _mm256_setr_ps(0, c, 0, c, 1, c, 1, c)});
+    b = rotate(b, {_mm256_setr_ps(1, 1, c, c, 0, 0, -c, -c),
+                   _mm256_setr_ps(0, 0, c, c, 1, 1, c, c)});
     Z p = a + b, q = a - b;
     interleave(p, q, x, y);
   }
 
-  // Interleave pairs of floats. The casts select a 64-bit shuffle and
-  // never convert the samples to double precision.
+  // Finish the transpose with two in-lane shuffles per sample.
   static inline void interleave(Z p, Z q, Z &x, Z &y) {
-    x = {_mm256_castpd_ps(
-             _mm256_unpacklo_pd(_mm256_castps_pd(p.r), _mm256_castps_pd(q.r))),
-         _mm256_castpd_ps(
-             _mm256_unpacklo_pd(_mm256_castps_pd(p.i), _mm256_castps_pd(q.i)))};
-    y = {_mm256_castpd_ps(
-             _mm256_unpackhi_pd(_mm256_castps_pd(p.r), _mm256_castps_pd(q.r))),
-         _mm256_castpd_ps(
-             _mm256_unpackhi_pd(_mm256_castps_pd(p.i), _mm256_castps_pd(q.i)))};
+    x = {_mm256_shuffle_ps(p.r, q.r, 0x88), _mm256_shuffle_ps(p.i, q.i, 0x88)};
+    y = {_mm256_shuffle_ps(p.r, q.r, 0xdd), _mm256_shuffle_ps(p.i, q.i, 0xdd)};
   }
 
   template <bool Swap> static inline void start(const float *x, Z *dst, int N) {
@@ -72,8 +66,8 @@ struct Pack {
     for (int j = 0; j < N / 8; j += 4) {
       int k = std::min(j, N / 8 - 4);
       Pair4 a = start4<Swap>(x + 2 * k, N), b = start4<Swap>(x + 2 * k + N / 4, N);
-      join(a.a, b.a, dst[k], dst[k + 2]);
-      join(a.b, b.b, dst[k + 1], dst[k + 3]);
+      join(a.a, b.a, dst[k], dst[k + 1]);
+      join(a.b, b.b, dst[k + 2], dst[k + 3]);
     }
   }
 
