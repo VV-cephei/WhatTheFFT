@@ -84,3 +84,5 @@ out=benchmarks/results/3700x-v4
 python benchmarks/report.py "$out" --with-inverse --with-accuracy --list-losses > "$out/SCORECARD.md"
 python benchmarks/plot.py "$out" --with-inverse --output "$out/speedup.png"
 ```
+
+The [WebAssembly results](wasm) compare the same source with FFTW and PocketFFT under Node.js on this Ryzen CPU.

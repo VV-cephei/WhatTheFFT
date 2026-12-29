@@ -1,0 +1,6 @@
+*.wasm
+*.trace
+*.jsonl
+.wrangler/
+.dev.vars*
+.env*

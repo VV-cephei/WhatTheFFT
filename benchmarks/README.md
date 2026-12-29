@@ -126,3 +126,7 @@ python benchmarks/report_operators.py timings.csv --samples blocks.csv > report.
 Use an available logical CPU. Each case has two warmups followed by 16 paired blocks by default. The order alternates between stock first and adapter first. Both sides use the same number of repetitions per block. Each CSV ratio is the median of the paired adapter times divided by their corresponding stock times. The separate median times can yield a slightly different ratio. Each case has equal weight in the geometric mean. A win requires a ratio below one. The report also separates changes within 5% to show sensitivity to small differences.
 
 Add the same integer `--seed` to both scripts to draw a different set of shapes with explicit axes and alternate normalizations. Pass `--before previous.csv --before-samples previous-blocks.csv` to compare an older build on that grid. The report checks the complete case list and can reconstruct every ratio from the ordered block totals. Keep the same benchmark scripts on both builds. Use a fresh Python process for each build.
+
+## WebAssembly SIMD
+
+The [WebAssembly benchmark guide](wasm) explains how to build isolated modules, record paired Node.js block times and measure incremental server CPU time in a temporary Cloudflare Workers preview.

@@ -1,0 +1,4 @@
+name = "whatthefft-preview"
+main = "worker.js"
+compatibility_date = "2026-08-01"
+send_metrics = false
