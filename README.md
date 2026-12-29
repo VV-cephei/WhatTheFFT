@@ -104,7 +104,7 @@ All ten adapters are experimental. Each [integration guide](integrations) descri
 
 ### SciPy and PyTorch CPU calls
 
-On an AMD Ryzen 7 3700X, the [adapter benchmarks](benchmarks/results/3700x-operators) showed **52.4% less elapsed time** by geometric mean across 1,712 cases tested after warmup with one worker. WhatTheFFT won 856/856 standard cases and 837/856 additional cases drawn after the source was frozen. All [19 slower cases](benchmarks/results/3700x-operators#remaining-slowdowns) are listed, including single-precision 54×81 sine and cosine transforms.
+On an AMD Ryzen 7 3700X, the [adapter benchmarks](benchmarks/results/3700x-v4/operators) showed **54.35% less elapsed time** by geometric mean across 1,712 warm, single-worker calls. The AVX2 build beat stock SciPy and PyTorch in **1,708 cases**. The [four slower calls](benchmarks/results/3700x-v4/operators#four-slower-cases-with-avx2) include two type I cosine transforms. The [128-bit build with the same scheduling flags](benchmarks/results/3700x-v4/operators#build-comparison) won 1,343 cases and saved 26.73% on the same CPU.
 
 ### Native and ten-project benchmarks
 

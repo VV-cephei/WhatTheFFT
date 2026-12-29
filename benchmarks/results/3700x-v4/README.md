@@ -40,6 +40,8 @@ The [third run](../3700x-v3) used different lengths. A change in the headline wi
 
 ## Host workloads
 
+A [separate SciPy and PyTorch benchmark](operators) covers 1,712 calls per build, with paired block times for the previous revision and three configurations of this revision.
+
 The [ten opt-in integrations](../../../integrations) won **600 of 608** comparisons with the corresponding stock path. Execution took over 5% less time in 591 cases, was within 5% in ten and took over 5% longer in seven. The [eight losses](SCORECARD.md#host-ties-and-losses) include four SciPy operations, two Blender ocean cases, a two-rank LAMMPS simulation and a 2D OpenCV transform. SciPy's 2048-point STFT took 46.8% longer in this run.
 
 Each integration measures a specific operation. Standard and additional workloads together give OpenCV 192 cases and FFmpeg six. These counts cannot predict the speedup of a whole application. See the [per-project breakdown](SCORECARD.md#project-workloads) and the individual host guides for workload and timing boundaries.
