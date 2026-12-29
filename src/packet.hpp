@@ -2,22 +2,18 @@
 
 #include "kernel.hpp"
 #include <algorithm>
-#include <cstring>
-#include <type_traits>
+#include <stdexcept>
 #include <vector>
 
+#include "packet_odd.hpp"
 namespace wtfft {
-
-namespace packet {
-using Float = float __attribute__((vector_size(16)));
-using Double = double __attribute__((vector_size(16)));
-} // namespace packet
 // Pack independent transforms in 128-bit vectors. The Stockham steps work
 // on separate real and imaginary vectors. Only the input and output passes
 // touch interleaved data.
 template <class T, bool Real = false> class Packet final : public Kernel<T> {
-  static constexpr int L = 16 / sizeof(T);
-  using V = std::conditional_t<L == 2, packet::Double, packet::Float>;
+  using O = packet::Ops<T>;
+  static constexpr int L = O::L;
+  using V = typename O::V;
   static constexpr int kept(int r) { return Real ? r / 2 + 1 : r; }
   struct Z {
     V x, y;
@@ -59,7 +55,7 @@ template <class T, bool Real = false> class Packet final : public Kernel<T> {
             weights.push_back(a);
           }
         }
-      if (r == 7 || r > 10)
+      if (r == 7 || r == 11 || r == 13)
         for (int k = 0; k < r; k++)
           roots[k] = Pair<T>::root(k, r);
     }
@@ -67,28 +63,32 @@ template <class T, bool Real = false> class Packet final : public Kernel<T> {
   std::vector<Stage> stages;
   std::unique_ptr<Z[]> data;
   Pair<T> first_roots[13] = {};
-  // Use memcpy for unaligned user buffers without aliasing a pair of
-  // scalars through an unrelated vector type.
-  static Z load(const T *p) {
-    V a, b;
-    std::memcpy(&a, p, sizeof(V));
-    std::memcpy(&b, p + L, sizeof(V));
-    if constexpr (L == 2)
-      return {V{a[0], b[0]}, V{a[1], b[1]}};
-    else
-      return {V{a[0], a[2], b[0], b[2]}, V{a[1], a[3], b[1], b[3]}};
-  }
-  static inline void put(T *p, Z z, bool swap) {
-    V x = swap ? z.y : z.x, y = swap ? z.x : z.y, a, b;
-    if constexpr (L == 2) {
-      a = V{x[0], y[0]};
-      b = V{x[1], y[1]};
-    } else {
-      a = V{x[0], y[0], x[1], y[1]};
-      b = V{x[2], y[2], x[3], y[3]};
+  std::unique_ptr<packet::Odd<T>> large;
+  std::vector<Pair<T>> last_roots;
+  // The compact real transform keeps only the independent bins.
+  // A reverse traversal consumes the same packets in reverse stage order.
+  template <bool Inverse> void odd_start(const T *x, T *y, Z *p) const {
+    const int step = n / first, g = kept(first), k = (g + L - 1) / L;
+    T z[2 * packet::Odd<T>::limit];
+    for (int j = 0; j < step; j++) {
+      if constexpr (Inverse) {
+        for (int t = 0; t < k; t++)
+          put(z + 2 * std::min(t * L, g - L), p[j * k + t], false);
+        large->template apply<true, true>(z, y + j, 1, step);
+      } else {
+        large->template apply<Real>(x + (Real ? j : 2 * j), z, step);
+        for (int t = 0; t < k; t++) {
+          auto v = load(z + 2 * std::min(t * L, g - L));
+          if (swap)
+            std::swap(v.x, v.y);
+          p[j * k + t] = v;
+        }
+      }
     }
-    std::memcpy(p, &a, sizeof(V));
-    std::memcpy(p + L, &b, sizeof(V));
+  }
+  static Z load(const T *p) { return O::template split<Z>(p); }
+  static void put(T *p, Z z, bool swap) {
+    O::join(p, swap ? z.y : z.x, swap ? z.x : z.y);
   }
 
   void store(T *p, Z z) const { put(p, z, swap); }
@@ -298,8 +298,55 @@ template <class T, bool Real = false> class Packet final : public Kernel<T> {
         stage<4, true, true, false, true>(s, a, b, y);
     }
   }
+  // The smaller of two nonsmooth prime factors occupies the outer
+  // stage. In this direction its dot products share their even parts.
+  template <bool Reverse>
+  void outer(const Stage &s, const Z *a, Z *b, const T *x, T *y) const {
+    int h = s.r / 2, step = n / s.r;
+    for (int t = 0; t < s.width; t++) {
+      auto tw = s.weights.data() + t * (s.r - 1);
+      auto read = [&](int k) {
+        if constexpr (Reverse)
+          return gather(x, s.offsets[t] + k * step);
+        else {
+          auto z = a[k * s.width + t];
+          return k ? z * tw[k - 1] : z;
+        }
+      };
+      auto write = [&](int k, Z z) {
+        if constexpr (Reverse)
+          b[t + k * s.width] = k ? z * tw[k - 1] : z;
+        else if constexpr (Real)
+          scatter(y, s.offsets[t] + k * step, z);
+        else
+          store(y + 2 * (s.offsets[t] + k * step), scale == T(1) ? z : z * scale);
+      };
+      Z even[30], odd[30], zero = read(0), dc = zero;
+      for (int j = 0; j < h; j++) {
+        Z u = read(j + 1), v = read(s.r - 1 - j);
+        even[j] = u + v;
+        odd[j] = u - v;
+        dc = dc + even[j];
+      }
+      write(0, dc);
+      auto w = last_roots.data();
+      for (int j = 0; j < h; j++) {
+        Z u = zero, v{};
+        for (int k = 0; k < h; k++) {
+          u = u + even[k] * w[k].r;
+          v = v + odd[k] * w[k].i;
+        }
+        write(j + 1, u + v.turn());
+        write(s.r - 1 - j, u - v.turn());
+        w += h;
+      }
+    }
+  }
   template <bool Last> void pass(const Stage &s, const Z *a, Z *b, T *out) const {
 
+    if constexpr (Last)
+      if (s.r > 13)
+        return outer<false>(s, a, nullptr, nullptr, out);
     if (s.r == 4 && first % L == 0)
       return straight<Last>(s, a, b, out);
     switch (s.r) {
@@ -361,22 +408,6 @@ template <class T, bool Real = false> class Packet final : public Kernel<T> {
           z[t] = {r, u};
         }
       }
-      auto transpose = [](V *rows) {
-        if constexpr (L == 2) {
-          V u = {rows[0][0], rows[1][0]}, v = {rows[0][1], rows[1][1]};
-          rows[0] = u;
-          rows[1] = v;
-        } else {
-          V u0 = V{rows[0][0], rows[1][0], rows[0][1], rows[1][1]};
-          V u1 = V{rows[0][2], rows[1][2], rows[0][3], rows[1][3]};
-          V u2 = V{rows[2][0], rows[3][0], rows[2][1], rows[3][1]};
-          V u3 = V{rows[2][2], rows[3][2], rows[2][3], rows[3][3]};
-          rows[0] = V{u0[0], u0[1], u2[0], u2[1]};
-          rows[1] = V{u0[2], u0[3], u2[2], u2[3]};
-          rows[2] = V{u1[0], u1[1], u3[0], u3[1]};
-          rows[3] = V{u1[2], u1[3], u3[2], u3[3]};
-        }
-      };
 #pragma GCC unroll 4
       for (int u = 0; u < K; u++) {
         int f = std::min(u * L, G - L);
@@ -386,8 +417,8 @@ template <class T, bool Real = false> class Packet final : public Kernel<T> {
           r[t] = v.x;
           d[t] = v.y;
         }
-        transpose(r);
-        transpose(d);
+        packet::Ops<T>::transpose(r);
+        packet::Ops<T>::transpose(d);
         for (int t = 0; t < L; t++) {
           if constexpr (Inverse)
             z[f + t] = {r[t], d[t]};
@@ -441,6 +472,8 @@ template <class T, bool Real = false> class Packet final : public Kernel<T> {
     case 13:
       real_digit<13, Inverse>(x, y, p);
       break;
+    default:
+      odd_start<Inverse>(x, y, p);
     }
   }
   // For bin t in the first half, t+r*j is either in the public
@@ -504,6 +537,9 @@ template <class T, bool Real = false> class Packet final : public Kernel<T> {
   }
   template <bool Inverse, bool Boundary>
   void real_pass(const Stage &s, const Z *a, Z *b, const T *x, T *y) const {
+    if constexpr (Boundary)
+      if (s.r > 13)
+        return outer<Inverse>(s, a, b, x, y);
     switch (s.r) {
 #define WTFFT_REAL_STEP(K)                                                          \
   case K:                                                                           \
@@ -558,11 +594,23 @@ public:
       : n(n), first(first), blocks((n / first) * ((kept(first) + L - 1) / L)),
         swap(!Real && sign < 0), inverse(sign > 0), scale(scale),
         data(new Z[2 * blocks + 4]) {
-    if (Real || first == 7 || first > 10)
+    if (first > 13)
+      large = std::make_unique<packet::Odd<T>>(
+          first, Real ? 1 : sign, (Real && inverse) ? scale : T(1), Real);
+    else if (Real || first == 7 || first > 10)
       for (int k = 0; k < first; k++)
         first_roots[k] = Pair<T>::root(k, first);
     for (int w = first; w < n;) {
       const int r = next_radix(n / w);
+      if (r > 13) {
+        if (w * r != n || r > 61)
+          throw std::invalid_argument("Unsupported final radix");
+        int h = r / 2;
+        last_roots.reserve(h * h);
+        for (int j = 1; j <= h; j++)
+          for (int k = 1; k <= h; k++)
+            last_roots.push_back(Pair<T>::root(j * k, r));
+      }
       stages.emplace_back(w, r, first, w * r == n);
       w *= r;
     }
@@ -595,7 +643,7 @@ private:
     for (int k : {3, 4, 5, 7, 11, 13})
       if (m % k == 0)
         return k;
-    return 2;
+    return m % 2 ? m : 2;
   }
   void complex_run(const T *x, T *y) {
     Z *a = data.get(), *b = a + blocks + 4;
@@ -640,6 +688,8 @@ private:
     case 13:
       start<13>(x, a);
       break;
+    default:
+      odd_start<false>(x, nullptr, a);
     }
     for (size_t t = 0; t + 1 < stages.size(); t++) {
       pass<false>(stages[t], a, b, y);
@@ -649,10 +699,39 @@ private:
   }
 };
 
+// Once the small factors have been removed, at most two prime factors
+// fit the bounds below. Use the smaller one for the final symmetric sum.
+// The larger one has a dedicated first-stage kernel.
+inline int outer_digit(int p) {
+  constexpr int limit = packet::odd_limit;
+  if (p < 17 * 17 || p > 61 * limit)
+    return 0;
+  for (int r = 17; r <= 61 && r <= p / r; r += 2)
+    if (p % r == 0)
+      return p / r <= limit ? r : 0;
+  return 0;
+}
 template <class T> KernelPtr<T> packet_plan(int n, int sign, T scale) {
   constexpr int L = 16 / sizeof(T);
-  if (n < 16 || residual(n) != 1)
+  if (n < 16)
     return {};
+  int p = residual(n);
+  if (p != 1) {
+#ifdef WTFFT_HAVE_AVX2
+    if (has_avx2())
+      return {};
+#endif
+    if (p > packet::Odd<T>::limit) {
+      if (int q = outer_digit(p))
+        return std::make_unique<Packet<T, false>>(n, sign, scale, p / q);
+      return {};
+    }
+    if (n == p && p > (sizeof(T) == 4 ? 71 : 59) && rader_eligible(p))
+      return {};
+    if (n == p)
+      return std::make_unique<packet::Odd<T>>(n, sign, scale, false);
+    return std::make_unique<Packet<T, false>>(n, sign, scale, p);
+  }
   // Start on a full packet when possible. For odd lengths, favour
   // digits that leave as few duplicate lanes as possible.
   if constexpr (L == 2) {
@@ -667,8 +746,25 @@ template <class T> KernelPtr<T> packet_plan(int n, int sign, T scale) {
 }
 template <class T> KernelPtr<T> packet_real(int n, int sign, T scale) {
   constexpr int L = 16 / sizeof(T);
-  if (n < 15 || !(n & 1) || residual(n) != 1)
+  if (n < 15 || !(n & 1))
     return {};
+  int p = residual(n);
+  if (p != 1) {
+#ifdef WTFFT_HAVE_AVX2
+    if (has_avx2())
+      return {};
+#endif
+    if (p > packet::Odd<T>::limit) {
+      if (int q = outer_digit(p))
+        return std::make_unique<Packet<T, true>>(n, sign, scale, p / q);
+      return {};
+    }
+    if (n == p && p > 89 && sizeof(T) == 8 && rader_eligible(p))
+      return {};
+    if (n == p)
+      return std::make_unique<packet::Odd<T>>(n, sign, scale, true);
+    return std::make_unique<Packet<T, true>>(n, sign, scale, p);
+  }
   for (int r : {7, 11, 13, 5, 3, 9})
     if ((r / 2 + 1) >= L && n % r == 0 && n / r >= L)
       return std::make_unique<Packet<T, true>>(n, sign, scale, r);

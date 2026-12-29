@@ -245,3 +245,55 @@ def test_large_prime_factors(dtype, n):
         check_rows(wt.irfft(h, n=n, norm=norm), sp.irfft(h, n=n, norm=norm))
         check_rows(wt.hfft(h, n=n, norm=norm), sp.hfft(h, n=n, norm=norm))
         check_rows(wt.ihfft(x, norm=norm), sp.ihfft(x, norm=norm))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("n", [17, 29, 61, 97, 109, 261, 323, 653, 1009, 17 * 109])
+def test_prime_groups_and_tail(dtype, n):
+    """Check full groups plus one remainder in every independent direction."""
+    rng = np.random.default_rng(24 * n)
+    a = rng.normal(size=(17, n)).astype(dtype)
+    z = a + 1j * rng.normal(size=a.shape).astype(dtype)
+    h = z[:, : n // 2 + 1].copy()
+    for name, src in [
+        ("fft", z),
+        ("ifft", z),
+        ("rfft", a),
+        ("irfft", h),
+        ("hfft", h),
+        ("ihfft", a),
+    ]:
+        original = src.copy()
+        got = getattr(wt, name)(src, n=n, norm="ortho")
+        check_rows(got, getattr(sp, name)(src, n=n, norm="ortho"))
+        np.testing.assert_array_equal(src, original)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("shape", [(29, 13), (97, 26), (323, 9), (257, 11)])
+def test_prime_column_tails(dtype, shape):
+    rng = np.random.default_rng(sum(shape))
+    a = rng.standard_normal(shape).astype(dtype)
+    z = a + 1j * rng.normal(size=shape).astype(dtype)
+    for name, src in [("fft2", z), ("ifft2", z), ("rfft2", a)]:
+        check_rows(getattr(wt, name)(src), getattr(sp, name)(src))
+    compact = sp.rfft2(a)
+    check_rows(wt.irfft2(compact, s=shape), a)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("n", [65539, 93979, 188767])
+def test_two_sided_chirp_boundaries(dtype, n):
+    # Odd lengths straddle the cache threshold for the full and compact
+    # products. Inverse data include an imaginary DC value to be ignored.
+    rng = np.random.default_rng(3 * n)
+    z = rng.normal(size=(1, n)).astype(dtype)
+    c = z + 1j * rng.normal(size=z.shape).astype(dtype)
+    h = c[..., : n // 2 + 1].copy()
+    for name, src in [("rfft", z), ("irfft", h), ("fft", c), ("ifft", c)]:
+        original = src.copy()
+        check_rows(
+            getattr(wt, name)(src, n=n, norm="ortho"),
+            getattr(sp, name)(src, n=n, norm="ortho"),
+        )
+        np.testing.assert_array_equal(src, original)

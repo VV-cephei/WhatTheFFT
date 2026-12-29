@@ -5,6 +5,7 @@
     (defined(__SSE2__) || defined(__ARM_NEON) || defined(__wasm_simd128__))
 #define WTFFT_HAVE_SIMD128 1
 #include "packet.hpp"
+#include "packet_group.hpp"
 #endif
 #include "r2r.hpp"
 #include "real.hpp"
@@ -123,6 +124,12 @@ template <class T> struct Axis {
     if (has_avx2())
       columns = axis_plan<T>(length, sign, stride);
 #endif
+#ifdef WTFFT_HAVE_SIMD128
+#ifdef WTFFT_HAVE_AVX2
+    if (!has_avx2())
+#endif
+      columns = packet::axis_plan<T>(length, sign, stride);
+#endif
   }
   size_t capacity() const { return 2 * block * pitch; }
   void run(const T *input, T *output, size_t total, T *tile) {
@@ -182,6 +189,16 @@ template <class T> struct Transform : wtfft_plan {
       grouped = kind == WTFFT_C2C ? complex_group_plan(n, sign, scale)
                                   : group_plan(n, row_sign, scale);
 #endif
+    size_t width = 32 / sizeof(T);
+#ifdef WTFFT_HAVE_SIMD128
+#ifdef WTFFT_HAVE_AVX2
+    if (!has_avx2())
+#endif
+    {
+      width = 16 / sizeof(T);
+      grouped = packet::group_plan(n, row_sign, scale, kind == WTFFT_C2C);
+    }
+#endif
     size_t capacity = 0;
     for (int d = rank - 2; d >= 0; --d) {
       if (shape[d] == 1)
@@ -194,7 +211,7 @@ template <class T> struct Transform : wtfft_plan {
     // A row-only transform may arrive as (1,n) or (1,1,n). Those
     // singleton axes leave the input layout and group width unchanged.
     if (grouped && rows == 1)
-      batch_width = 32 / sizeof(T);
+      batch_width = width;
     input = rows * in_step * sizeof(T);
     output = rows * out_step * sizeof(T);
     // The alignment of an object type is a power of two. Keep division
@@ -290,6 +307,8 @@ template <class T> struct RealToReal final : wtfft_plan {
                         ortho);
       total *= shape[d];
     }
+    if (rank == 1)
+      batch_width = axes.front().kernel.lanes();
     input = output = total * sizeof(T);
     alignment_mask = alignof(T) - 1;
     max_count = PTRDIFF_MAX / input;
@@ -301,17 +320,26 @@ template <class T> struct RealToReal final : wtfft_plan {
     // gathers its line into the kernel workspace before overwriting it.
     for (auto &axis : axes) {
       if (axis.step == 1) {
-        for (size_t j = 0; j < total; j += axis.length)
+        auto done =
+            axis.kernel.grouped(x, y, axis.length, axis.length, total / axis.length);
+        for (size_t j = done * axis.length; j < total; j += axis.length)
           axis.kernel.run(x + j, y + j);
       } else {
-        for (size_t j = 0; j < total; j += axis.step * axis.length)
-          for (size_t k = j; k < j + axis.step; k++)
+        for (size_t j = 0; j < total; j += axis.step * axis.length) {
+          auto done = axis.kernel.template grouped<true>(x + j, y + j, 1, 1,
+                                                         axis.step, axis.step);
+          for (size_t k = j + done; k < j + axis.step; k++)
             axis.kernel.strided(x + k, y + k, axis.step);
+        }
       }
       x = y;
     }
   }
-  size_t group(const void *, void *, size_t, size_t, size_t) override { return 0; }
+  size_t group(const void *x, void *y, size_t sx, size_t sy, size_t count) override {
+    return axes.front().kernel.grouped(static_cast<const T *>(x),
+                                       static_cast<T *>(y), sx / sizeof(T),
+                                       sy / sizeof(T), count);
+  }
   const char *backend() const noexcept override {
     return axes.front().kernel.name();
   }

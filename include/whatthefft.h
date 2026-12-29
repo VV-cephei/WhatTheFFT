@@ -60,7 +60,7 @@ WTFFT_API wtfft_plan *wtfft_create_nd(int rank, const int *shape, wtfft_kind kin
  * except 1/(2*n-2) for DCT-I or 1/(2*n+2) for DST-I. DCT-I needs n >= 2.
  * Set orthogonalize to 1 to apply endpoint weights in both directions,
  * or 0 for the ordinary unweighted conventions. This is separate from scale.
- * Type I and odd type IV require the extended FFT length to fit MAX_LENGTH. */
+ * Type I requires the extended FFT length to fit MAX_LENGTH. */
 WTFFT_API wtfft_plan *wtfft_create_r2r(int n, wtfft_basis basis,
                                        wtfft_precision precision, int sign,
                                        double scale,

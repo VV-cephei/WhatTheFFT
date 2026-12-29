@@ -1,8 +1,10 @@
 #pragma once
 #include "kernel.hpp"
 #include "rader.hpp"
+#include "whatthefft.h"
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace wtfft {
@@ -67,6 +69,15 @@ public:
   const char *name() const noexcept override { return "rader"; }
 };
 
+#ifdef WTFFT_HAVE_AVX2
+// The extra transpose starts paying for itself once a complex buffer is
+// larger than the private caches. Keep the padded transform in range.
+template <class T> inline bool use_blocked_filter(int support) {
+  return support <= WTFFT_MAX_LENGTH &&
+         size_t(support) * 2 * sizeof(T) >= (2u << 20) && has_avx2();
+}
+#endif
+
 // Bluestein's two-sided chirp also handles the rectangular transform
 // between n real samples and floor(n/2)+1 complex bins for odd n.
 template <class T> class Bluestein final : public Kernel<T> {
@@ -74,12 +85,39 @@ template <class T> class Bluestein final : public Kernel<T> {
   int n, inputs, outputs;
   bool real, inverse;
   std::vector<T> chirp;
-  Convolution<T> convolution;
+  // Exactly one representation is active. Only the standard path needs
+  // a full workspace and a spectrum in natural order.
+  std::optional<Convolution<T>> convolution;
+#ifdef WTFFT_HAVE_AVX2
+  std::unique_ptr<FusedConvolution<T>> blocked;
+#endif
 
   static int padded_length(int support, bool compact) {
     int m = 1;
     while (m < support)
       m *= 2;
+#ifdef WTFFT_HAVE_AVX2
+    if (use_blocked_filter<T>(support)) {
+      // For the fused filter use a multiple of a square SIMD tile.
+      // Prefer fewer non-binary digits for similarly sized plans.
+      constexpr int L = 32 / sizeof(T);
+      const int top = m;
+      std::int64_t low = std::int64_t(m) * 100;
+      for (int a = L * L, pa = 0; a <= top; a *= 3, ++pa) {
+        for (int b = a, pb = pa; b <= top; b *= 5, pb += 2) {
+          int len = b;
+          while (len < support)
+            len *= 2;
+          auto cost = std::int64_t(len) * (100 + pb);
+          if (cost < low) {
+            low = cost;
+            m = len;
+          }
+        }
+      }
+      return m;
+    }
+#endif
     // Choose a smaller 2/3/5-smooth convolution if the saved space
     // justifies the change from a power of two. Keep full SIMD groups.
     int limit = compact ? 7 * m / 8 : 3 * m / 4;
@@ -96,7 +134,7 @@ template <class T> class Bluestein final : public Kernel<T> {
     return m;
   }
   template <bool ComplexInput, bool ComplexOutput> void apply(const T *in, T *out) {
-    auto a = convolution.work.data();
+    auto a = convolution->work.data();
     if constexpr (!ComplexInput) {
       for (int j = 0; j < n; j++)
         (Z::load(chirp.data() + 2 * j) * in[j]).store(a + 2 * j);
@@ -108,9 +146,9 @@ template <class T> class Bluestein final : public Kernel<T> {
         a[1] = 0;
       }
     }
-    std::fill(convolution.work.begin() + 2 * inputs, convolution.work.end(), T(0));
-    convolution.transform();
-    convolution.finish();
+    std::fill(convolution->work.begin() + 2 * inputs, convolution->work.end(), T(0));
+    convolution->transform();
+    convolution->finish();
     if constexpr (ComplexOutput) {
       pointwise<Product::conjugate_input>(a, chirp.data(), out, outputs);
       if constexpr (!ComplexInput)
@@ -127,9 +165,20 @@ public:
   Bluestein(int n, int sign, T factor, bool compact = false)
       : n(n), inputs(compact && sign > 0 ? n / 2 + 1 : n),
         outputs(compact && sign < 0 ? n / 2 + 1 : n), real(compact),
-        inverse(sign > 0), chirp(2 * n),
-        convolution(padded_length(inputs + outputs - 1, compact)) {
-    auto &work = convolution.work;
+        inverse(sign > 0), chirp(2 * n) {
+    const int m = padded_length(inputs + outputs - 1, compact);
+#ifdef WTFFT_HAVE_AVX2
+    if (use_blocked_filter<T>(inputs + outputs - 1))
+      blocked = convolution_plan<T>(m, inputs, outputs);
+    std::vector<T> temp;
+    if (blocked)
+      temp.resize(2 * m);
+    else
+      convolution.emplace(m);
+    auto &work = blocked ? temp : convolution->work;
+#else
+    auto &work = convolution.emplace(m).work;
+#endif
     for (int j = 0; j < n; j++) {
       int k = int((std::int64_t(j) * j) % (2 * n));
       auto v = Z::root(sign * k, 2 * n);
@@ -140,9 +189,19 @@ public:
       if (j && j < inputs)
         w.store(work.data() + work.size() - 2 * j);
     }
-    convolution.prepare(factor);
+#ifdef WTFFT_HAVE_AVX2
+    if (blocked) {
+      blocked->prepare(work.data(), factor);
+      return;
+    }
+#endif
+    convolution->prepare(factor);
   }
   void run(const T *x, T *y) override {
+#ifdef WTFFT_HAVE_AVX2
+    if (blocked)
+      return blocked->apply(x, chirp.data(), y, real, inverse);
+#endif
     if (!real)
       apply<true, true>(x, y);
     else if (inverse)

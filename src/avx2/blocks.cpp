@@ -8,7 +8,8 @@ namespace {
 // L column FFTs together, fuse the rotation with a tiled transpose, then
 // take L row FFTs together. The final transpose writes adjacent packets
 // in frequency order. All input is consumed before the first output store.
-template <class T, bool Real> class Blocked final : public Kernel<T> {
+template <class T, bool Real> class Blocked : public Kernel<T> {
+protected:
   using Layout = columns::Tile<T>;
   using Z = typename Layout::Z;
   using V = typename Layout::V;
@@ -187,7 +188,185 @@ public:
     return Real ? "avx2-blocked-real" : "avx2-blocked";
   }
 };
+// Store the filter in the blocked spectral order. The row FFT and
+// its inverse are adjacent, so the product stays in first-level cache.
+// For Bluestein the order of the intermediate spectrum is private.
+// Save the transformed chirp in the row order used by Blocked. Transform
+// each row, multiply by its filter and transform it back while it is hot.
+// The final column pass undoes the transpose and writes just the requested
+// bins. The conjugations allow the same positive-sign FFT in both passes.
+template <class T>
+class BlockedFilter final : public FusedConvolution<T>, private Blocked<T, false> {
+  using B = Blocked<T, false>;
+  using Z = typename B::Z;
+  using Layout = typename B::Layout;
+  using P = Pair<T>;
+  using B::b;
+  using B::coarse;
+  using B::col;
+  using B::fine;
+  using B::h;
+  using B::matrix;
+  using B::n;
+  using B::pitch;
+  using B::row;
+  static constexpr int L = B::L, group = B::group;
+  std::unique_ptr<Z[]> filter;
+  int in, out;
+
+public:
+  BlockedFilter(int n, int a, int inputs, int outputs)
+      : B(n, 1, T(1), a), filter(new Z[n / L]), in(inputs), out(outputs) {}
+  void prepare(const T *work, T factor) override {
+    this->template pass<false>(work);
+    for (int i = 0; i < h / L; i++) {
+      auto z = row.apply(matrix.get() + i * pitch);
+      for (int j = 0; j < b; j++)
+        filter[i * b + j] = lane::times_scalar(z[j], factor / T(n));
+    }
+  }
+  using O = typename Layout::O;
+  using V = typename O::V;
+  // Layout::load exchanges the two middle 64-bit chunks to split the
+  // real and imaginary lanes. Scalar real inputs need the same permutation.
+  static V reorder(V v) {
+    if constexpr (L == 4)
+      return _mm256_permute4x64_pd(v, 0xd8);
+    else
+      return _mm256_castpd_ps(_mm256_permute4x64_pd(_mm256_castps_pd(v), 0xd8));
+  }
+  template <bool ComplexInput, bool ComplexOutput>
+  void start(const T *x, const T *chirp) {
+    // A partial final vector is the only position needing padding.
+    T tail[2 * L] = {}, weight[2 * L] = {};
+    constexpr int stride = ComplexInput ? 2 : 1;
+    int full = in - in % L;
+    if (full < in) {
+      std::copy_n(x + full * stride, (in - full) * stride, tail);
+      std::copy_n(chirp + full * 2, (in - full) * 2, weight);
+    }
+    for (int j = 0; j < b; j += L) {
+      auto data = col.first.get();
+      auto load = [&](const T *p, const T *q) {
+        Z w = Layout::load(q);
+        if constexpr (ComplexInput)
+          return Layout::mul(Layout::load(p), w);
+        else {
+          V v = reorder(O::load(p));
+          return Z{v * w.r, v * w.i};
+        }
+      };
+      int i = 0;
+      for (; i * b + j < full; i++) {
+        int at = i * b + j;
+        data[i] = load(x + at * stride, chirp + 2 * at);
+      }
+      if (i * b + j < in)
+        data[i++] = load(tail, weight);
+      if constexpr (!ComplexOutput)
+        if (j == 0) {
+          data[0].r[0] = x[0] * T(.5);
+          data[0].i[0] = 0;
+        }
+      bool half = i <= h / 2 && h % 4 == 0 && h > 4;
+      std::fill(data + i, data + (half ? h / 2 : h), Z{});
+      auto p = half ? col.half_input(data) : col.apply(data);
+      auto lo = fine.data() + j % group / L * h;
+      auto hi = coarse.data() + j / group * h;
+      for (int i = 0; i < h; i++)
+        p[i] = Layout::mul(p[i], lane::rotate(lo[i], hi[i]));
+      for (int i = 0; i < h; i += L)
+        Layout::transpose(p + i, matrix.get() + i / L * pitch + j);
+    }
+  }
+  void middle() {
+    for (int i = 0; i < h / L; i++) {
+      auto x = matrix.get() + i * pitch;
+      auto p = row.apply(x);
+      auto data = row.first.get();
+      auto q = filter.get() + i * b;
+      for (int j = 0; j < b; j++) {
+        Z z = Layout::mul(p[j], q[j]);
+        data[j] = {z.r, -z.i};
+      }
+      auto v = row.apply(data);
+      std::copy_n(v, b, x);
+    }
+  }
+  template <bool ComplexOutput> void finish(const T *chirp, T *y) {
+    constexpr int stride = ComplexOutput ? 2 : 1;
+    int full = out - out % L;
+    for (int j = 0; j < b; j += L) {
+      auto data = col.first.get();
+      for (int i = 0; i < h; i += L)
+        Layout::transpose(matrix.get() + i / L * pitch + j, data + i);
+      auto lo = fine.data() + j % group / L * h;
+      auto hi = coarse.data() + j / group * h;
+      for (int i = 0; i < h; i++)
+        data[i] = Layout::mul(data[i], lane::rotate(lo[i], hi[i]));
+      auto p = col.apply(data);
+      auto save = [&](Z z, const T *w, T *dst) {
+        auto c = Layout::load(w);
+        if constexpr (ComplexOutput) {
+          Layout::store(dst, Layout::mul({z.r, -z.i}, c));
+        } else {
+          auto v = O::madd(z.r, c.r, z.i * c.i);
+          O::store(dst, reorder(v + v));
+        }
+      };
+      int i = 0;
+      for (; i * b + j < full; i++) {
+        int at = i * b + j;
+        save(p[i], chirp + 2 * at, y + at * stride);
+      }
+      if (i * b + j < out) {
+        T last[2 * L] = {}, w[2 * L] = {};
+        std::copy_n(chirp + 2 * full, 2 * (out - full), w);
+        save(p[i], w, last);
+        std::copy_n(last, stride * (out - full), y + stride * full);
+      }
+    }
+  }
+  void apply(const T *x, const T *chirp, T *y, bool real, bool inv) override {
+    if (!real)
+      start<true, true>(x, chirp);
+    else if (inv)
+      start<true, false>(x, chirp);
+    else
+      start<false, true>(x, chirp);
+    middle();
+    if (real && inv)
+      finish<false>(chirp, y);
+    else
+      finish<true>(chirp, y);
+    if (real && !inv)
+      y[1] = T(0);
+  }
+};
 } // namespace
+
+template <class T>
+std::unique_ptr<FusedConvolution<T>> convolution_plan(int n, int inputs,
+                                                      int outputs) {
+  constexpr int L = 32 / sizeof(T);
+  // Keep one working column near the L1 capacity. Both dimensions
+  // must be whole packets for the transposes.
+  if (n > WTFFT_MAX_LENGTH || n % (L * L))
+    return {};
+  constexpr int target = 64 * L;
+  int best = 0;
+  for (int a = L; a <= 1024; a += L) {
+    if (n % (a * L) || n / a > 65536)
+      continue;
+    if (best == 0 || (a <= target) || (a * best < target * target))
+      best = a;
+  }
+  if (best)
+    return std::make_unique<BlockedFilter<T>>(n, best, inputs, outputs);
+  return {};
+}
+template std::unique_ptr<FusedConvolution<float>> convolution_plan(int, int, int);
+template std::unique_ptr<FusedConvolution<double>> convolution_plan(int, int, int);
 
 template <class T> KernelPtr<T> matrix_plan(int n, int sign, T scale, bool real) {
   // Use the extra transpose only once a transform spills out of cache.

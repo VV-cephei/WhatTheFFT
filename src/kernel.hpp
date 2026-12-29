@@ -30,6 +30,17 @@ inline int residual(int n) {
 enum class Product { plain, conjugate_input, conjugate_output };
 
 #ifdef WTFFT_HAVE_AVX2
+// A blocked convolution owns its transposed filter and scratch. The
+// two lengths describe the rectangular real transform in either direction.
+template <class T> struct FusedConvolution {
+  virtual ~FusedConvolution() = default;
+  virtual void prepare(const T *, T) = 0;
+  virtual void apply(const T *, const T *, T *, bool, bool) = 0;
+};
+template <class T>
+std::unique_ptr<FusedConvolution<T>> convolution_plan(int n, int inputs,
+                                                      int outputs);
+
 template <class T> std::unique_ptr<RowGroup<T>> group_plan(int n, int sign, T scale);
 template <class T>
 std::unique_ptr<RowGroup<T>> axis_plan(int n, int sign, size_t stride);

@@ -309,7 +309,7 @@ class R2RPlan(Plan):
                 period += 2 if transform == "dst" else -2
                 if not period:
                     raise ValueError("DCT-I requires at least two points")
-            if (type == 1 or (type == 4 and size % 2)) and period > 2**24:
+            if type == 1 and period > 2**24:
                 raise ValueError("extended transform length exceeds 2**24")
             length *= period
         self._shape = self._input_shape = self._output_shape = shape
@@ -489,6 +489,7 @@ def _trailing_plan(name, shape, dtype, sizes, axes, norm, kind, orthogonalize):
         plan._output_dtype,
         batch + plan._input_shape,
         plan._input_dtype,
+        rank,
     )
 
 
@@ -498,7 +499,7 @@ def _trailing(x, name, sizes, axes, norm, kind=0, orthogonalize=None):
     )
     if entry is None:
         return NotImplemented
-    handle, shape, dtype, expected, input_dtype = entry
+    handle, shape, dtype, expected, input_dtype, rank = entry
     if x.shape != expected:
         n = expected[-1]
         if x.shape[-1] >= n:
@@ -507,8 +508,25 @@ def _trailing(x, name, sizes, axes, norm, kind=0, orthogonalize=None):
             padded = np.zeros(expected, input_dtype)
             padded[..., : x.shape[-1]] = x
             x = padded
-    if x.dtype != input_dtype or not x.flags.c_contiguous:
+    if x.dtype != input_dtype:
         x = np.ascontiguousarray(x, dtype=input_dtype)
+    elif not x.flags.c_contiguous:
+        # A windowed real signal can be a view into interleaved samples.
+        # For a single transform axis, the binding can gather one SIMD group
+        # at a time. Flatten only uniformly spaced rows, without a copy.
+        if (
+            rank == 1
+            and x.flags.aligned
+            and x.strides[-1] in (x.itemsize, 2 * x.itemsize)
+            and all(
+                x.strides[j] == x.shape[j + 1] * x.strides[j + 1]
+                for j in range(x.ndim - 2)
+            )
+        ):
+            if x.ndim > 2:
+                x = x.reshape(-1, x.shape[-1])
+        else:
+            x = np.ascontiguousarray(x)
     if not x.flags.aligned:
         x = x.copy()
     result = _empty(shape, dtype)

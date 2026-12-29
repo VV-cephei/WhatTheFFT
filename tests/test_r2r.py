@@ -26,7 +26,7 @@ def reference(fn, x, **options):
         return fn(x, **options)
     before = (kind == 3) != fn.__name__.startswith("i")
     axes = options.get("axes", (options.get("axis", -1),))
-    sizes = options.get("s", (options.get("n", x.shape[axes[0]]),))
+    sizes = options.get("s", tuple(options.get("n", x.shape[d]) for d in axes))
     options["orthogonalize"] = False
     if before:
         x = x.copy()
@@ -186,3 +186,31 @@ def test_multiaxis_plan(family, kind, dtype):
     close(fn_wt(data, type=kind, s=iter((19, 5)), axes=iter((2, 0))), expected)
     with sp.set_backend(scipy_backend, only=True):
         close(fn(data, **options), expected)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("n", [17, 19, 21, 23, 27, 81, 109, 155, 459])
+def test_odd_type_four(dtype, n):
+    # Exercise the centered permutation in all four odd classes modulo 8.
+    rng = np.random.default_rng(11 * n)
+    x = rng.normal(size=(17, n)).astype(dtype)
+    x[0, :] = 0
+    x[0, n // 2] = 1
+    for name in ("dct", "dst", "idct", "idst"):
+        for norm in ("backward", "ortho"):
+            close(
+                getattr(wt, name)(x, type=4, norm=norm),
+                getattr(sp, name)(x, type=4, norm=norm),
+            )
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("kind", [1, 2, 3, 4])
+def test_grouped_basis_axes(dtype, kind):
+    rng = np.random.default_rng(29)
+    x = rng.normal(size=(2, 54, 81)).astype(dtype)
+    for name in ("dctn", "idctn", "dstn", "idstn"):
+        options = dict(type=kind, axes=(-2, -1), norm="ortho")
+        close(
+            getattr(wt, name)(x, **options), reference(getattr(sp, name), x, **options)
+        )

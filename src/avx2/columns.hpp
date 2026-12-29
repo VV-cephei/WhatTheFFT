@@ -1,4 +1,5 @@
 #pragma once
+#include "../simd/columns.hpp"
 #include "lanes.hpp"
 #include <algorithm>
 #include <vector>
@@ -67,94 +68,4 @@ template <class T> struct Tile {
   static inline Z exchange(Z z) { return {z.i, z.r}; }
 };
 
-// DIF with the same bin of L independent transforms in each packet.
-// Each stage scatters its output digit below the previous ones. The last
-// stage has no phase factors and all bins are then in natural order.
-template <class T> struct Column {
-  using Layout = Tile<T>;
-  using Z = typename Layout::Z;
-  struct Stage {
-    int w, r;
-    std::vector<Pair<T>> roots;
-    Stage(int n, int w, int r) : w(w), r(r) {
-      int count = n / (r * w);
-      roots.reserve(count * (r - 1));
-      for (int j = 0; j < count; j++)
-        for (int k = 1; k < r; k++)
-          roots.push_back(Pair<T>::root(j * k, n / w));
-    }
-  };
-  int n;
-  std::vector<Stage> stages;
-  std::unique_ptr<Z[]> first, second;
-  explicit Column(int n) : n(n), first(new Z[n]), second(new Z[n]) {
-    int width = 1;
-    // Keep radix-four groups intact. Fuse a remaining factor of two
-    // with a three or a five to avoid an entire read and write pass.
-    for (int r : {4, 6, 10, 3, 5, 7, 11, 13, 2})
-      while (n / width % r == 0) {
-        stages.emplace_back(n, width, r);
-        width *= r;
-      }
-  }
-  template <int R, bool First = false, bool Last = false>
-  void run(const Stage &p, const Z *__restrict x, Z *__restrict y) const {
-    const int step = n / R;
-    const int w = First ? 1 : Last ? step : p.w;
-    auto roots = p.roots.data();
-    for (int j = 0; j < step; j += w) {
-      for (int t = 0; t < w; t++) {
-        Z z[R];
-        for (int l = 0; l < R; l++)
-          z[l] = x[j + t + l * step];
-        lane::dft<R>(z);
-        y[j * R + t] = z[0];
-        for (int l = 1; l < R; l++) {
-          if constexpr (!Last)
-            z[l] = lane::rotate(z[l], roots[l - 1]);
-          y[j * R + t + l * w] = z[l];
-        }
-      }
-      roots += R - 1;
-    }
-  }
-  template <bool First, bool Last>
-  void pass(const Stage &p, const Z *x, Z *y) const {
-#define RADIX(R)                                                                    \
-  case R:                                                                           \
-    return run<R, First, Last>(p, x, y)
-    switch (p.r) {
-      RADIX(2);
-      RADIX(3);
-      RADIX(4);
-      RADIX(5);
-      RADIX(6);
-      RADIX(7);
-      RADIX(10);
-    case 11:
-      return run<11>(p, x, y);
-    case 13:
-      return run<13>(p, x, y);
-    }
-#undef RADIX
-  }
-  Z *apply(const Z *input) {
-    // The input may be the first work buffer. The first pass always
-    // writes to the second buffer before the first can be reused.
-    Z *a = second.get(), *b = first.get();
-    if (stages.size() == 1) {
-      pass<true, true>(stages.front(), input, a);
-      return a;
-    }
-    pass<true, false>(stages[0], input, a);
-    for (size_t k = 1; k < stages.size(); k++) {
-      if (k + 1 == stages.size())
-        pass<false, true>(stages[k], a, b);
-      else
-        pass<false, false>(stages[k], a, b);
-      std::swap(a, b);
-    }
-    return a;
-  }
-};
 } // namespace wtfft::columns

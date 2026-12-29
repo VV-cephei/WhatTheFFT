@@ -68,3 +68,28 @@ def test_filters_and_resampling(monkeypatch, dtype):
     compare(monkeypatch, lambda: signal.correlate(x, k, method="fft"), 3)
     compare(monkeypatch, lambda: signal.resample(x, 3047), 2)
     compare(monkeypatch, lambda: signal.hilbert(x, N=4999), 2)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_window_views(monkeypatch, dtype):
+    rng = np.random.default_rng(361)
+    data = rng.standard_normal((3, 17, 945, 2)).astype(dtype)
+    x = data[..., 0]
+    original = data.copy()
+    cases = (x, x[0, ::-1], x[:, ::2], x[:, :, :901], x[0, :, ::-1])
+    references = [fft.rfft(a, norm="ortho") for a in cases]
+    seen = []
+    execute = _core.execute
+
+    def observe(plan, src, dst):
+        seen.append(np.shares_memory(src, data))
+        return execute(plan, src, dst)
+
+    monkeypatch.setattr(_core, "execute", observe)
+    with fft.set_backend(scipy_backend, only=True):
+        for a, ref in zip(cases, references):
+            out = fft.rfft(a, norm="ortho")
+            tol = 100 * np.finfo(dtype).eps
+            np.testing.assert_allclose(out, ref, rtol=tol, atol=tol)
+    assert seen[0]
+    np.testing.assert_array_equal(data, original)

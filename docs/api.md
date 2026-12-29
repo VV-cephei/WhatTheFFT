@@ -105,7 +105,7 @@ For one real axis of length *N*, the unscaled pair multiplies by *L*. Use *L* in
 | --- | ---: | --- |
 | DCT-I | 2(N−1) | N ≥ 2, L ≤ 2²⁴ |
 | DST-I | 2(N+1) | L ≤ 2²⁴ |
-| DCT/DST-II, III and IV | 2N | N ≤ 2²⁴, odd type IV requires L ≤ 2²⁴ |
+| DCT/DST-II, III and IV | 2N | N ≤ 2²⁴ |
 
 By default `norm="ortho"` also enables endpoint weights. Set `orthogonalize` explicitly to control them independently of the overall scale. Type I cosine weights both endpoints. Type II cosine divides the first output by √2, type II sine divides the last output by √2, and type III multiplies the corresponding input by √2.
 
@@ -143,16 +143,24 @@ The scalar kernel uses a Stockham mixed-radix transform with factors 2, 3, 4, 5,
 
 For compatible GCC and Clang targets, the portable planner packs two doubles or four floats into 128-bit vectors. It uses separate real and imaginary vectors within each Stockham stage. Adjacent packets can overlap at the end of an odd-length group, so callers need no padding. At suitable odd real lengths, the first digit keeps only the independent bins and the inverse visits the same stages in reverse order. Even real transforms can combine the two mirrored ends in parallel.
 
+A 128-bit vector can also hold the same bin from independent rows or neighboring columns. Incomplete batches finish with the single-transform kernel. The plan reports its preferred group size through `wtfft_batch_width`. For some odd prime factors up to 109, the planner pairs each input with its reflection and shares the cosine and sine sums between opposite frequencies. A second odd prime factor up to 61 can be handled by the last stage. Rader and Bluestein remain available for larger factors.
+
 The 128-bit kernels require target support for SSE2, Arm NEON or WebAssembly SIMD at compile time. For Emscripten, pass `-msimd128` when compiling and linking. The resulting module requires a SIMD-capable runtime. For a scalar build, pass both `-DWTFFT_SIMD128=OFF` and `-DWTFFT_AVX2=OFF`. A compiler may still auto-vectorize loops.
 
 On x86-64, GCC and Clang can compile separate AVX2/FMA kernels. The CPU check runs in the baseline translation unit. Pass `-DWTFFT_AVX2=OFF` to exercise the portable path or `-DWTFFT_TUNE_NATIVE=ON` for local instruction scheduling.
 
-The optimized planner uses packed vectors for powers of two and selected mixed lengths, including 48,000 samples. Interleaved kernels can decompose composite lengths and transform only the unsupported factor by convolution. For selected real and complex batches, a vector holds the same bin in four independent double-precision rows or eight single-precision rows. A row containing NaNs or a very loud signal therefore cannot contaminate its neighbors. Multidimensional transforms use adjacent columns in tiles.
+The AVX2 planner uses packed vectors for powers of two and selected mixed lengths, including 48,000 samples. Interleaved kernels can decompose composite lengths and transform only the unsupported factor by convolution. For selected real and complex batches, a vector holds the same bin in four independent double-precision rows or eight single-precision rows. A row containing NaNs or a very loud signal therefore cannot contaminate its neighbors. Multidimensional transforms use adjacent columns in tiles.
 
 Short smooth transforms use fixed schedules. Fused radix-6, radix-8 and radix-10 stages save intermediate reads and writes. The Good–Thomas index map removes the internal rotations in radix 6, 10 and 15. Some initial stages combine a two- or four-point butterfly with a coprime odd factor. For selected short single-precision lengths, a packet holds four bins from each of two columns through the intermediate stages. For some prime factors the planner processes several independent Rader convolutions in parallel, including groups that fill only part of a vector.
 
 Odd real transforms can split into a shorter real transform and several complex transforms. For batched real transforms, the grouped kernel starts with the largest supported odd factor and keeps only the independent bins between stages. The inverse traverses those stages in reverse and combines conjugate pairs directly for its final three- or five-point transform.
 
 Large smooth transforms can split into column and row transforms with a tiled transpose. Large double-precision real power-of-two transforms combine mirrored rows before writing the compact output.
+
+For large Bluestein transforms, the AVX2 planner can keep the chirp spectrum in a transposed layout. It fuses the input chirp with the initial column loads, skips known zeros in the first butterfly, and applies the product between forward and inverse row transforms. The final column pass writes only requested bins. The compact real path uses the same layout and handles DC separately.
+
+Odd-length type IV cosine and sine transforms use a signed permutation of the input, one real FFT of length N and a final sum and difference for each independent frequency. Even-length type IV transforms use an N/2 complex FFT. The logical normalization length stays 2N. Multiple rows or strided columns can share a vectorized transform for all four types.
+
+For a one-axis plan the Python adapter passes evenly spaced rows directly through the buffer protocol. It can read the real part of interleaved input, as used by windowed audio, one group at a time. More general layouts use a contiguous copy.
 
 The implementation uses floating-point operations and rounds intermediate results. Runtime and theoretical circuit counts measure different properties.
