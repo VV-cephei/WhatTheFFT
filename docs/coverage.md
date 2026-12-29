@@ -46,4 +46,4 @@ ctest --test-dir build/check --output-on-failure
 python tests/check_abi.py build/check/libwhatthefft.so --full --max-power 22
 ```
 
-To check portable kernels, configure a fresh build with `-DWTFFT_AVX2=OFF`. Add `-DWTFFT_SIMD128=OFF` to test the scalar fallback. The [integration runner](../integrations) tests the pinned upstream sources. The [CPU scorecard](../benchmarks/results/3700x-v3/SCORECARD.md) records a specific revision and workloads. New API coverage is independent of those timing results.
+To check portable kernels, configure a fresh build with `-DWTFFT_AVX2=OFF`. Add `-DWTFFT_SIMD128=OFF` to test the scalar fallback. The [integration runner](../integrations) tests the pinned upstream sources. The [CPU scorecard](../benchmarks/results/3700x-v4/SCORECARD.md) records a specific revision and workloads. New API coverage is independent of those timing results.

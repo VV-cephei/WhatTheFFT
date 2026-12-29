@@ -4,7 +4,7 @@
 
 WhatTheFFT computes real and complex FFTs in single or double precision. It supports batches, multiple dimensions, powers of two, mixed radices and prime lengths. On x86-64 with AVX2 and FMA, optimized kernels cover powers of two and many lengths built from factors 2, 3, 5, 7, 11 and 13. The portable C++17 path can use 128-bit vectors on SSE2, Arm NEON and WebAssembly SIMD targets, with scalar fallbacks for other builds and sizes.
 
-[Coverage by operation and host](docs/coverage.md) · [Ten host integrations](integrations) · [CPU benchmark results](benchmarks/results/3700x-v3/SCORECARD.md) · [API and memory layout](docs/api.md)
+[Coverage by operation and host](docs/coverage.md) · [Ten host integrations](integrations) · [CPU benchmark results](benchmarks/results/3700x-v4/SCORECARD.md) · [API and memory layout](docs/api.md)
 
 ## Try it with Python
 
@@ -106,21 +106,21 @@ All ten adapters are experimental. Each [integration guide](integrations) descri
 
 On an AMD Ryzen 7 3700X, the [adapter benchmarks](benchmarks/results/3700x-operators) showed **52.4% less elapsed time** by geometric mean across 1,712 cases tested after warmup with one worker. WhatTheFFT won 856/856 standard cases and 837/856 additional cases drawn after the source was frozen. All [19 slower cases](benchmarks/results/3700x-operators#remaining-slowdowns) are listed, including single-precision 54×81 sine and cosine transforms.
 
-### Earlier native and ten-project benchmarks
+### Native and ten-project benchmarks
 
-On an AMD Ryzen 7 3700X, the [tested build](benchmarks/results/3700x-v3) was faster in **600 of 608 host comparisons**. It cut time by more than 5% in 587 cases, finished within 5% in 15 and took more than 5% longer in six. Seven of the eight losses were at length 782. The [per-project results](benchmarks/results/3700x-v3/SCORECARD.md#project-workloads) cover specific CPU operations. Whole-application gains depend on how much time those operations take.
+On the same Ryzen 7 3700X, [revision 3c25a5d](benchmarks/results/3700x-v4) won **600 of 608 host comparisons**. It cut time by over 5% in 591 cases, finished within 5% in ten and took over 5% longer in seven. The [per-project results](benchmarks/results/3700x-v4/SCORECARD.md#project-workloads) cover specific CPU operations. Whole-application gains depend on how much time those operations take.
 
-The standalone benchmark measured unnormalized transforms with reusable plans and one worker. Each direction includes 132 standard cases and 384 cases from 60 newly sampled lengths. Time saved is one minus the geometric mean of the paired time ratios, with equal weight per case.
+In standalone tests, WhatTheFFT beat the fastest reference in **1,005 of 1,032 cases** and saved **37.55%** of execution time by geometric mean. Each direction includes 132 standard cases and 384 cases at 60 sampled lengths. Six sampled lengths had appeared in development. On the [other 54 lengths](benchmarks/results/3700x-v4#how-well-do-the-results-generalize), WhatTheFFT won 650 of 672 cases. All four libraries used one worker, unnormalized transforms and reusable plans.
 
 | Reference | Forward wins | Time saved | Inverse wins | Time saved |
 |---|---:|---:|---:|---:|
-| FFTW 3.3.10 MEASURE | 499/516 | 45.0% | 499/516 | 47.1% |
-| Intel oneMKL sequential | 514/516 | 58.4% | 513/516 | 58.3% |
-| PocketFFT with plan cache | 501/516 | 65.5% | 501/516 | 62.9% |
-| Fastest of the three per case | **485/516** | **34.5%** | **485/516** | **35.1%** |
+| FFTW 3.3.10 MEASURE | 505/516 | 47.3% | 507/516 | 49.5% |
+| Intel oneMKL sequential | 516/516 | 60.7% | 516/516 | 60.7% |
+| PocketFFT with plan cache | 512/516 | 66.7% | 513/516 | 64.3% |
+| Fastest of the three per case | **501/516** | **37.2%** | **504/516** | **37.9%** |
 
-[![Forward and inverse speedup by transform length](benchmarks/results/3700x-v3/speedup.png)](benchmarks/results/3700x-v3/SCORECARD.md)
+[![Forward and inverse speedup by transform length](benchmarks/results/3700x-v4/speedup.png)](benchmarks/results/3700x-v4/SCORECARD.md)
 
-See [all slow cases](benchmarks/results/3700x-v3/SCORECARD.md#standalone-ties-and-losses), [accuracy and test coverage](benchmarks/results/3700x-v3#accuracy-and-tests), [the earlier same-case comparison](benchmarks/results/3700x-v2/CHANGES.md) and [how to reproduce the measurements](benchmarks). Benchmark your own CPU, sizes and layouts before enabling an adapter.
+See [all slower cases](benchmarks/results/3700x-v4/SCORECARD.md#standalone-ties-and-losses), [accuracy](benchmarks/results/3700x-v4/SCORECARD.md#independent-accuracy-checks), [the earlier same-case comparison](benchmarks/results/3700x-v2/CHANGES.md) and [how to reproduce the measurements](benchmarks). Benchmark your own CPU, sizes and layouts before enabling an adapter.
 
 See [contributing and testing](CONTRIBUTING.md). The [license](LICENSE) allows redistribution and commercial use without an attribution condition. External programs and optional dependencies retain their own licenses.

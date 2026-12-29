@@ -1,0 +1,2 @@
+f32 passed 104 AVTX cases, 0 unsupported, worst relative L2 4.775e-07
+f64 passed 104 AVTX cases, 0 unsupported, worst relative L2 1.117e-13
